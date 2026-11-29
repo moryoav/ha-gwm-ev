@@ -996,7 +996,9 @@ class ChinaClient:
             return ChinaAuthenticated(state=candidate), vehicles
 
         if candidate.has_g_app:
-            return await self._initialize_and_validate(credentials, _without_downstream(candidate), deadline=deadline)
+            return await self._initialize_and_validate(
+                credentials, candidate, deadline=deadline, resume_saved_g_app=True,
+            )
 
         if not allow_sms_login:
             raise GwmAuthenticationError(operation="login")
@@ -1144,6 +1146,7 @@ class ChinaClient:
         partial: ChinaAuthState,
         *,
         deadline: _Deadline,
+        resume_saved_g_app: bool = False,
     ) -> tuple[ChinaAuthenticationResult, tuple[ChinaVehicle, ...] | None]:
         partial = _without_downstream(partial)
         if not partial.has_g_app:
@@ -1182,9 +1185,12 @@ class ChinaClient:
         except* _ChinaRiskControlError:
             risk_control = True
         except* GwmAuthenticationError as group_error:
-            authentication_error = next(
-                error for error in _flatten_client_errors(group_error) if isinstance(error, GwmAuthenticationError)
-            )
+            for error in _flatten_client_errors(group_error):
+                if isinstance(error, GwmAuthenticationError):
+                    if resume_saved_g_app and error.api_code is None:
+                        failures.append(_initialization_failure_label(error))
+                    elif authentication_error is None:
+                        authentication_error = error
         except* GwmClientError as group_error:
             failures.extend(_initialization_failure_labels(group_error))
         except* Exception:

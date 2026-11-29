@@ -61,6 +61,7 @@ from custom_components.gwm_ora.gwm_client import (
     EuAuthenticated,
     EuAuthState,
     EuCredentials,
+    GwmApiError,
     GwmAuthenticationError,
     GwmHttpError,
     GwmNetworkError,
@@ -647,9 +648,9 @@ async def test_only_successful_scheduled_gtsp_poll_claims_renewal_and_keeps_reje
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("cancel_on_unload", [False, True], ids=["auto-ai-404", "unload-cancellation"])
+@pytest.mark.parametrize("outcome", ["auto-ai-404", "unload-cancellation", "poll-retry-401", "startup-retry-401"])
 async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resumed_after_restart(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, cancel_on_unload: bool,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, outcome: str,
 ) -> None:
     entry, _, bootstrap = _china_entry_and_bootstrap()
     token = fake_jwt(int((CLOCK + timedelta(hours=24)).timestamp()))
@@ -658,6 +659,8 @@ async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resume
     discovery = {"code": "000000", "data": {"acquireVehiclesList": [{"vin": GTSP_VIN, "belongPlatform": "gtsp"}]}}
     responses = FIXTURE["responses"]
     initializing = asyncio.Event()
+    cancel_on_unload = outcome == "unload-cancellation"
+    status = 401 if outcome.endswith("-401") else 404
 
     class TrackingTransport(_FakeTransport):
         async def execute(self, request, **kwargs):
@@ -670,7 +673,7 @@ async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resume
         get_last_status=[gtsp_payload()] * 2,
         refresh_token=[{"code": "000000", "data": {"token": "rotated-access", "refreshToken": "rotated-refresh"}}],
         initialize_bean_tech=[responses["bean_tech"]],
-        initialize_auto_ai=[_Wait() if cancel_on_unload else _response({}, status=404)],
+        initialize_auto_ai=[_Wait() if cancel_on_unload else _response({}, status=status)],
     )
     hass = HomeAssistant(str(tmp_path))
     await _async_setup_gtsp_test_entry(monkeypatch, hass, entry, transport, replace(bootstrap, state=state))
@@ -688,8 +691,24 @@ async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resume
     assert saved.has_g_app and not saved.complete
     if not cancel_on_unload:
         await hass.async_block_till_done(wait_background_tasks=True)
+    if outcome == "poll-retry-401":
+        transport.plans["initialize_bean_tech"].append(responses["bean_tech"])
+        transport.plans["initialize_auto_ai"].append(_response({}, status=401))
+        with pytest.raises(GwmApiError) as rejected:
+            await entry.runtime_data.cloud.async_get_vehicle_data()
+        assert type(rejected.value) is GwmApiError
+        assert rejected.value.operation == "initialize_auto_ai"
     assert await async_unload_entry(hass, entry)
     assert transport.close_calls == 1
+
+    if outcome == "startup-retry-401":
+        rejected_transport = _FakeTransport(
+            initialize_bean_tech=[responses["bean_tech"]], initialize_auto_ai=[_response({}, status=401)],
+        )
+        with pytest.raises(ConfigEntryNotReady, match="initialization"):
+            await _async_setup_gtsp_test_entry(monkeypatch, restarted_hass, restarted_entry, rejected_transport)
+    latest_store = cloud_state_store(HomeAssistant(str(tmp_path)), restarted_entry.unique_id or "")
+    assert await latest_store.async_load_auth_state(dict(entry.data)) == saved
 
     restarted_transport = _FakeTransport(
         initialize_bean_tech=[responses["bean_tech"]], initialize_auto_ai=[responses["auto_ai"]],
