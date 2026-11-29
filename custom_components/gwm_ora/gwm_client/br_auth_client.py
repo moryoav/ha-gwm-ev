@@ -163,23 +163,34 @@ class BrAuthClient:
         """Send the email code after an explicit sign-in returns a challenge."""
         await self._post_auth("request_verification")
 
+    async def request_login_code(self) -> None:
+        """Request the type-3 email code using the app's Brazil code-first route."""
+        await self._post_auth("request_login_code")
+
     async def verify_code(self, code: str) -> None:
         """Check one submitted code without persisting it."""
         await self._post_auth("verify_code", code)
 
     async def login(self, verification_code: str | None = None) -> BrTokens:
         """Sign in once, optionally continuing a device verification challenge."""
-        data = await self._post_auth("login", verification_code)
+        return await self._login("login", verification_code)
+
+    async def login_with_code(self, code: str | None) -> BrTokens:
+        """Exchange one email code directly for tokens."""
+        return await self._login("login_with_code", code)
+
+    async def _login(self, operation: str, code: str | None) -> BrTokens:
+        data = await self._post_auth(operation, code)
         if not isinstance(data, dict):
-            raise GwmSchemaError(operation="login")
+            raise GwmSchemaError(operation=operation)
         access, refresh = data.get("accessToken"), data.get("refreshToken")
         gw_id = data.get("gwId")
         if not isinstance(access, str) or not isinstance(refresh, str) or not isinstance(gw_id, str):
-            raise GwmSchemaError(operation="login")
+            raise GwmSchemaError(operation=operation)
         try:
             return BrTokens(access, refresh, jwt_expiry(access), gw_id)
         except ValueError:
-            raise GwmSchemaError(operation="login") from None
+            raise GwmSchemaError(operation=operation) from None
 
 
 class BrSession:

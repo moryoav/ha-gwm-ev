@@ -13,19 +13,19 @@
       },
       "account": {
         "title": "Sign in to GWM",
-        "description": "Enter the account details used by the official app. Authentication is performed directly against the selected GWM cloud. The generated device identity and account-bound authentication state are stored privately for restart recovery and excluded from diagnostics. Brazil is read-only; sign in with the email and password of the official app.",
+        "description": "Enter the account details used by the official app. Authentication is performed directly against the selected GWM cloud. The generated device identity and account-bound authentication state are stored privately for restart recovery and excluded from diagnostics. Brazil is read-only and offers password or email-code sign-in.",
         "data": {
           "country": "Registration country",
-          "authentication_method": "ANZ authentication method",
+          "authentication_method": "Authentication method",
           "account": "Email, username, or registered phone",
           "password": "Password",
           "russia_certificate_enrollment": "Test Russian certificate enrollment"
         },
         "data_description": {
           "country": "Two-letter country where the account is registered.",
-          "authentication_method": "For Australia and New Zealand, use the current app login unless this account previously worked with the retired add-on.",
+          "authentication_method": "For Brazil, choose Email verification code (test) to sign in using an emailed code. For Australia and New Zealand, use the current app login unless this account previously worked with the retired add-on.",
           "account": "Use the same account identifier as the official GWM app.",
-          "password": "Stored in the Home Assistant config entry for account-bound restart recovery and reauthentication; it is redacted from diagnostics.",
+          "password": "For Brazil email-code sign-in, leave this empty. Password sign-in stores the password in the Home Assistant config entry and redacts it from diagnostics.",
           "russia_certificate_enrollment": "Off by default. Test the Android app certificate flow for Russian gateway certificate errors. The issued certificate and key stay in private Home Assistant storage."
         }
       },
@@ -61,22 +61,28 @@
         "data": {
           "request_new_sms": "Request a new SMS verification code",
           "country": "Registration country",
-          "authentication_method": "ANZ authentication method",
+          "authentication_method": "Authentication method",
           "account": "Email, username, or registered phone",
           "password": "Password",
           "russia_certificate_enrollment": "Test Russian certificate enrollment"
         },
         "data_description": {
           "request_new_sms": "For Mainland China, select this if the saved session cannot be restored. Continue with a new SMS code; sign-in progress is saved for restart recovery.",
-          "authentication_method": "Changing this method discards the previous account-bound session and requires a fresh login.",
-          "russia_certificate_enrollment": "Off by default. Test the Android app certificate flow for Russian gateway certificate errors. The issued certificate and key stay in private Home Assistant storage."
+          "authentication_method": "For Brazil, choose Email verification code (test) to sign in using an emailed code. For Australia and New Zealand, use the current app login unless this account previously worked with the retired add-on.",
+          "russia_certificate_enrollment": "Off by default. Test the Android app certificate flow for Russian gateway certificate errors. The issued certificate and key stay in private Home Assistant storage.",
+          "password": "For Brazil email-code sign-in, leave this empty. Password sign-in stores the password in the Home Assistant config entry and redacts it from diagnostics."
         }
       },
       "reauth_confirm": {
         "title": "Reconnect GWM",
         "description": "Confirm the account and complete any requested password or verification step.",
         "data": {
-          "password": "Password"
+          "password": "Password",
+          "authentication_method": "Authentication method"
+        },
+        "data_description": {
+          "authentication_method": "For Brazil, choose Email verification code (test) to sign in using an emailed code. For Australia and New Zealand, use the current app login unless this account previously worked with the retired add-on.",
+          "password": "For Brazil email-code sign-in, leave this empty. Password sign-in stores the password in the Home Assistant config entry and redacts it from diagnostics."
         }
       }
     },

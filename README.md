@@ -305,6 +305,12 @@ The Brazilian vehicle gateway requires a client certificate from the official ap
 
 If the bundled files are missing or unusable (a damaged installation), setup shows a clear error and the log says to reinstall the integration.
 
+### Email-code sign-in test for issue #79
+
+This test branch offers **Email verification code (test)** in the Brazil account and reconnect forms. Choose that method, enter your email address, and leave the password empty. Home Assistant requests an email code and exchanges the submitted code through the app's `loginWithVerifyCode` route. The code request uses type `3`, and an explicit resend is available after 60 seconds. The installation ID and pending request survive a restart. Codes are used once, and successful sign-in stores the session tokens for vehicle discovery and silent renewal.
+
+The flow follows the My GWM Brasil 1.4.3 Android APK and awaits live confirmation in [issue #79](https://github.com/moryoav/ha-gwm-ev/issues/79). Wait for the existing IP block to clear before trying one sign-in flow. If HTTP `418` returns, stop and report the failing stage. Temporary token-refresh failures keep the saved session for the next poll; a rejected refresh token requests reauthentication.
+
 ### Scheduled charging (optional)
 
 Open the entry, select **Configure**, and turn on **Enable charging control** (off by default). This adds a single **Scheduled charging** switch per vehicle and enables the `gwm_ora.set_charging_plan` (VIN, start time, end time; at least 5 minutes) and `gwm_ora.clear_charging_plan` (VIN) services. No security PIN is used in Brazil.

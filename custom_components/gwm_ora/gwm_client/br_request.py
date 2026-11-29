@@ -114,8 +114,8 @@ def prepare_br_request(
     """Build one allowlisted request (login, token refresh, two reads, or the opt-in charging write)."""
     try:
         endpoint = br_endpoint(operation)
-        auth_operation = operation in {"login", "request_verification", "verify_code"}
-        if verification_code is not None and operation not in {"login", "verify_code"}:
+        auth_operation = operation in {"login", "login_with_code", "request_verification", "request_login_code", "verify_code"}
+        if verification_code is not None and operation not in {"login", "login_with_code", "verify_code"}:
             raise ValueError("invalid")
         if (
             not isinstance(ssl_context, ssl.SSLContext)
@@ -138,12 +138,16 @@ def prepare_br_request(
                 raise ValueError("invalid")
             headers = {**br_auth_headers(), "content-type": "application/json", "accept": "application/json"}
             headers.update({"deviceId": credentials.device_id, "iccid": credentials.device_id})
-            if operation == "verify_code" and verification_code is None:
+            if operation in {"verify_code", "login_with_code"} and verification_code is None:
                 raise ValueError("invalid")
-            payload = (
-                credentials.login_body(verification_code) if operation == "login"
-                else credentials.verification_body(verification_code)
-            )
+            if operation == "request_login_code" and credentials.password_md5 is not None:
+                raise ValueError("invalid")
+            if operation == "login":
+                payload = credentials.login_body(verification_code)
+            elif operation == "login_with_code":
+                payload = credentials.code_login_body(verification_code)
+            else:
+                payload = credentials.verification_body(verification_code)
             body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
         else:
             if (
@@ -253,17 +257,17 @@ def decode_br_envelope(response: _TransportResponse, *, operation: str) -> objec
         raise GwmHttpError(operation=operation, status=response.status)
     if mapping is None:
         raise GwmSchemaError(operation=operation)
-    if operation in {"login", "request_verification", "verify_code", "refresh_token"} and (
+    if operation in {"login", "login_with_code", "request_verification", "request_login_code", "verify_code", "refresh_token"} and (
         not isinstance(code, str) or not code
     ):
         # A malformed reply is not a refusal: preserve recoverable authentication state.
         raise GwmSchemaError(operation=operation)
     if code != BR_SUCCESS_CODE:
         if (
-            operation in {"login", "verify_code"} and code in {"308103", "308011", "308012"}
-        ) or (operation == "verify_code" and code == "550002"):
+            operation in {"login", "login_with_code", "verify_code"} and code in {"308103", "308011", "308012"}
+        ) or (operation in {"verify_code", "login_with_code"} and code == "550002"):
             raise GwmApiError(operation=operation, api_code=code)
-        if operation in ("login", "refresh_token"):
+        if operation in ("login", "login_with_code", "refresh_token"):
             raise GwmAuthenticationError(operation=operation, api_code=code)
         error = GwmApiError(operation=operation, api_code=code)
         # BR 570062 is the vehicle gateway's "refresh token expired" reply.

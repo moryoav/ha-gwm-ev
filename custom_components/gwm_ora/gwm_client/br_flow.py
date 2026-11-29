@@ -1,6 +1,7 @@
 """BR sign-in orchestration and the read-only adapter used by the cloud runtime.
 
-Password login with device-verification continuation. Reads are ``acquireVehicles`` and ``getLastStatus``;
+Password sign-in with device verification and direct email-code sign-in.
+Reads are ``acquireVehicles`` and ``getLastStatus``;
 there is no command path in this region.
 """
 
@@ -12,7 +13,7 @@ from dataclasses import dataclass, field, replace
 
 from ._protocol import _AsyncTransport
 from .br_auth_client import BrAuthClient, BrSession, BrTokens
-from .br_identity import validate_br_verification_code
+from .br_identity import BrAuthenticationMethod, validate_br_verification_code
 from .br_read import BrReadClient
 from .br_state import BrAccountCredentials, BrAuthState
 from .charging import ChargingPlanCommand
@@ -120,8 +121,9 @@ async def authenticate_br(
 
     Restoring performs no network call and no password login: a missing session raises
     ``GwmAuthenticationError`` (reauthentication); an expired access token is renewed
-    by the first read through the refresh token. An explicit login (config or reauth flow) signs in
-    and reads the vehicle list so certificate and credential problems surface here.
+    by the first read through the refresh token. Password sign-in validates vehicle discovery.
+    Email-code sign-in publishes the one-use exchange first so entry setup can discover vehicles
+    and retry transient read errors with the saved tokens.
     """
     if (
         type(credentials) is not BrAccountCredentials
@@ -148,10 +150,23 @@ async def authenticate_br(
     auth = BrAuthClient(
         credentials=credentials.to_br_credentials(), transport=transport, refresh_context=ssl_context
     )
+    email_code = credentials.authentication_method is BrAuthenticationMethod.EMAIL_CODE
+    if email_code and verification_code is None:
+        if candidate.tokens is not None and candidate.tokens.gw_id is not None and candidate.verification_requested_at is None:
+            return BrAuthenticated(candidate, ssl_context)
+        now = time.time()
+        if candidate.verification_requested_at is not None and 0 <= now - candidate.verification_requested_at < 60:
+            return BrVerificationRequired(candidate, False)
+        await auth.request_login_code()
+        return BrVerificationRequired(replace(candidate, verification_requested_at=now), True)
     try:
-        if verification_code is not None:
-            await auth.verify_code(verification_code)
-        tokens = await auth.login(verification_code)
+        if email_code:
+            # The app's type-3 flow submits directly, without checkVerifyCode or a password call.
+            tokens = await auth.login_with_code(verification_code)
+        else:
+            if verification_code is not None:
+                await auth.verify_code(verification_code)
+            tokens = await auth.login(verification_code)
     except GwmApiError as error:
         if error.api_code not in {"308103", "308011", "308012", "550002"}:
             raise
@@ -164,6 +179,9 @@ async def authenticate_br(
             return BrVerificationRequired(candidate, False)
         await auth.request_verification()
         return BrVerificationRequired(replace(candidate, tokens=None, verification_requested_at=now), True)
+    if email_code:
+        # Publish the one-use code exchange before entry setup discovers vehicles with the saved tokens.
+        return BrAuthenticated(replace(candidate, tokens=tokens, verification_requested_at=None), ssl_context)
     session = BrSession(auth, allow_login=False)
     session.restore(tokens)
     await BrReadClient(session=session, ssl_context=ssl_context, transport=transport).acquire_vehicles()

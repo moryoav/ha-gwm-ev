@@ -41,12 +41,14 @@ _LOGGER = logging.getLogger(__name__)
 _MAX_BODY_BYTES = 256 * 1024
 _API_CODE = re.compile(r"-?[0-9]{1,6}\Z")
 _VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:[abrc]+[0-9]+)?\Z")
-_OPERATIONS = frozenset({"login", "refresh_token", "request_verification", "verify_code", "get_user_info", "enroll_certificate"})
+_OPERATIONS = frozenset({"login", "login_with_code", "refresh_token", "request_verification", "request_login_code", "verify_code", "get_user_info", "enroll_certificate"})
 _PATHS = {
     "userAuth/loginWithPassword": ("login", "password_login", "POST"),
+    "userAuth/loginWithVerifyCode": ("login_with_code", "email_code_login", "POST"),
     "userAuth/loginAccount": ("login", "legacy_login", "POST"),
     "userAuth/refreshToken": ("refresh_token", "token_refresh", "POST"),
     "userAuth/getVerifyCode": ("request_verification", "request_verification", "POST"),
+    "userAuth/getVerifyCodeForNewCountry": ("request_login_code", "request_email_code", "POST"),
     "userAuth/getSMSCode": ("request_verification", "request_sms", "POST"),
     "userAuth/checkVerifyCode": ("verify_code", "verify_code", "POST"),
     "userAuth/checkSMSCode": ("verify_code", "verify_sms", "POST"),

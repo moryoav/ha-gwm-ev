@@ -7,11 +7,19 @@ import os
 import re
 import secrets
 from dataclasses import dataclass, field
+from enum import StrEnum
 from pathlib import Path
 
 _DEVICE_ID = re.compile(r"[0-9a-f]{32}\Z")
 _MAX_ACCOUNT = 256
 _MAX_PASSWORD = 256
+
+
+class BrAuthenticationMethod(StrEnum):
+    """Explicit Brazil sign-in choices."""
+
+    PASSWORD = "password"
+    EMAIL_CODE = "email_code"
 
 
 def br_password_md5(password: str) -> str:
@@ -62,7 +70,7 @@ class BrCredentials:
     """Private login credentials and installation ID. Never log or repr this object."""
 
     account: str = field(repr=False)
-    password_md5: str = field(repr=False)
+    password_md5: str | None = field(repr=False)
     device_id: str = field(repr=False)
     password: str | None = field(default=None, repr=False)
 
@@ -72,8 +80,11 @@ class BrCredentials:
             not isinstance(self.account, str)
             or not self.account.strip()
             or len(self.account) > _MAX_ACCOUNT
-            or not isinstance(self.password_md5, str)
-            or re.fullmatch(r"[0-9a-f]{32}", self.password_md5) is None
+            or (self.password_md5 is None and "@" not in self.account)
+            or (self.password_md5 is not None and (
+                not isinstance(self.password_md5, str)
+                or re.fullmatch(r"[0-9a-f]{32}", self.password_md5) is None
+            ))
         ):
             raise ValueError("br_credentials_invalid")
         validate_br_device_id(self.device_id)
@@ -85,8 +96,15 @@ class BrCredentials:
         """Build credentials for the official app's password login."""
         return cls(account, br_password_md5(password), device_id, password)
 
+    @classmethod
+    def from_email_code(cls, account: str, device_id: str) -> BrCredentials:
+        """Build an email sign-in identity without a password."""
+        if not isinstance(account, str) or "@" not in account:
+            raise ValueError("br_credentials_invalid")
+        return cls(account, None, device_id)
+
     def login_body(self, verification_code: str | None = None) -> dict[str, object]:
-        """Payload used by My GWM Brasil 1.4.2 on the H5 app gateway."""
+        """Password-login payload used by My GWM Brasil 1.4.3 on the H5 app gateway."""
         if self.password is None:
             raise ValueError("br_credentials_invalid")
         validate_br_verification_code(verification_code)
@@ -105,11 +123,31 @@ class BrCredentials:
             body.update(verifyCode=verification_code, validCodeMode="1")
         return body
 
+    def code_login_body(self, code: str | None) -> dict[str, object]:
+        """My GWM Brasil 1.4.3 VerifyCodeController._getParams for code-first login."""
+        validate_br_verification_code(code)
+        if self.password_md5 is not None:
+            raise ValueError("br_credentials_invalid")
+        if code is None:
+            raise ValueError("br_verification_invalid")
+        return {
+            "account": self.account,
+            "verifyCode": code,
+            "accountType": "2",
+            "deviceId": self.device_id,
+            "appType": "0",
+            "countryCode": "55",
+            "agreement": [1, 2],
+            "pushToken": None,
+            "country": "BR",
+            "validCodeMode": 1,
+        }
+
     def verification_body(self, code: str | None = None) -> dict[str, object]:
         """Request or check the app's account-login verification code."""
         validate_br_verification_code(code)
         body: dict[str, object] = {
-            "type": "17", "account": self.account,
+            "type": "3" if self.password_md5 is None else "17", "account": self.account,
             "accountType": "2" if "@" in self.account else "1",
             "countryCode": "55", "validCodeMode": 1,
         }

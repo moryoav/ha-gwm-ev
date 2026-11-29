@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .const import (
     ANZ_AUTHENTICATION_METHOD_LEGACY,
+    BR_AUTHENTICATION_METHOD_PASSWORD,
     CONF_ACCOUNT,
     CONF_AUTHENTICATION_METHOD,
     CONF_CONNECTION_TYPE,
@@ -58,6 +59,7 @@ from .gwm_client.apac_material import ApacMaterial
 from .gwm_client.apac_restore import ApacSessionUpdated
 from .gwm_client.apac_state import ApacAuthState
 from .gwm_client.br_flow import BrAuthenticated, BrVerificationRequired, authenticate_br
+from .gwm_client.br_identity import BrAuthenticationMethod
 from .gwm_client.br_state import BrAccountCredentials, BrAuthState
 from .gwm_client.china_client import ChinaAuthenticationResult
 from .gwm_client.eu_auth import EuAuthenticationResult
@@ -114,6 +116,14 @@ class GwmCloudCredentials:
             except ValueError:
                 raise ValueError("credentials_invalid") from None
             object.__setattr__(self, "authentication_method", authentication_method.value)
+        elif region == REGION_BR:
+            if self.authentication_method is not None and not isinstance(self.authentication_method, str):
+                raise ValueError("credentials_invalid")
+            try:
+                method = BrAuthenticationMethod(self.authentication_method or BR_AUTHENTICATION_METHOD_PASSWORD)
+            except (TypeError, ValueError):
+                raise ValueError("credentials_invalid") from None
+            object.__setattr__(self, "authentication_method", method.value)
         elif self.authentication_method not in (None, ""):
             raise ValueError("credentials_invalid")
         else:
@@ -136,9 +146,10 @@ class GwmCloudCredentials:
         if self.region == REGION_BR:
             return BrAccountCredentials(
                 account=self.account,
-                password=_required_password(self.password),
+                password=self.password,
                 device_id=self.device_id,
                 country=self.country,
+                authentication_method=BrAuthenticationMethod(self.authentication_method or BR_AUTHENTICATION_METHOD_PASSWORD),
             )
         if self.region == REGION_APAC:
             return ApacCredentials(
@@ -371,6 +382,8 @@ def cloud_entry_data(credentials: GwmCloudCredentials) -> dict[str, object]:
     if credentials.region == REGION_RUSSIA and credentials.russia_certificate_enrollment:
         data[CONF_RUSSIA_CERTIFICATE_ENROLLMENT] = True
     if credentials.region == REGION_ANZ:
+        data[CONF_AUTHENTICATION_METHOD] = credentials.authentication_method
+    if credentials.region == REGION_BR and credentials.authentication_method != BR_AUTHENTICATION_METHOD_PASSWORD:
         data[CONF_AUTHENTICATION_METHOD] = credentials.authentication_method
     return data
 

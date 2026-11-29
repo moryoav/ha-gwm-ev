@@ -39,8 +39,11 @@ from custom_components.gwm_ora.cloud_auth import (
 from custom_components.gwm_ora.cloud_runtime import consume_cloud_bootstrap, stage_cloud_bootstrap
 from custom_components.gwm_ora.cloud_storage import GwmCloudStateStore, _decode_auth_state, _encode_auth_state
 from custom_components.gwm_ora.const import (
+    BR_AUTHENTICATION_METHOD_EMAIL_CODE,
+    BR_AUTHENTICATION_METHOD_PASSWORD,
     BR_PLATFORMS,
     CONF_ACCOUNT,
+    CONF_AUTHENTICATION_METHOD,
     CONF_CONNECTION_TYPE,
     CONF_COUNTRY,
     CONF_ENABLE_CHARGING_CONTROL,
@@ -76,7 +79,7 @@ from custom_components.gwm_ora.gwm_client._auth_diagnostics import begin_request
 from custom_components.gwm_ora.gwm_client._diagnostics import _DISCOVERY_GATEWAYS
 from custom_components.gwm_ora.gwm_client.br_auth_client import BrTokens
 from custom_components.gwm_ora.gwm_client.br_flow import BrAuthenticated
-from custom_components.gwm_ora.gwm_client.br_identity import BrCredentials
+from custom_components.gwm_ora.gwm_client.br_identity import BrAuthenticationMethod, BrCredentials
 from custom_components.gwm_ora.gwm_client.br_material import create_br_ssl_context, load_br_material
 from custom_components.gwm_ora.gwm_client.br_request import (
     GwmBrGatewayCompatibilityError,
@@ -208,13 +211,231 @@ def _authenticator(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, *responses: 
 # ---------------------------------------------------------------- config flow
 
 
+@pytest.mark.asyncio
+async def test_br_email_code_setup_uses_only_the_direct_code_exchange(monkeypatch, tmp_path, store, caplog) -> None:
+    """Persist code-only credentials and bootstrap after the one-use code exchange."""
+    authenticator, transport = _authenticator(monkeypatch, tmp_path, envelope(None), _login())
+    flow = _flow(monkeypatch, authenticator)
+    await flow.async_step_user({CONF_REGION: REGION_BR})
+    caplog.set_level("DEBUG", logger="custom_components.gwm_ora.gwm_client._auth_diagnostics")
+    form = await flow.async_step_account({
+        CONF_COUNTRY: "BR", CONF_ACCOUNT: ACCOUNT, CONF_AUTHENTICATION_METHOD: BR_AUTHENTICATION_METHOD_EMAIL_CODE,
+        CONF_PASSWORD: PASSWORD,
+    })
+    assert form["step_id"] == "verification"
+    assert [r.operation for r in transport.requests] == ["request_login_code"]
+    assert store.saved[-1].authentication_method is BrAuthenticationMethod.EMAIL_CODE
+
+    result = await flow.async_step_verification({CONF_VERIFICATION_CODE: "123456"})
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_AUTHENTICATION_METHOD] == BR_AUTHENTICATION_METHOD_EMAIL_CODE
+    assert CONF_PASSWORD not in result["data"]
+    assert [r.operation for r in transport.requests] == ["request_login_code", "login_with_code"]
+    requested, login = [json.loads(r.body) for r in transport.requests]
+    assert requested["type"] == "3" and login["validCodeMode"] == 1
+    assert "password" not in login
+    state = store.saved[-1]
+    assert state.tokens.gw_id == "synthetic-gw-id" and state.verification_requested_at is None
+    assert state == _decode_auth_state(REGION_BR, _encode_auth_state(state))
+    assert all("123456" not in json.dumps(_encode_auth_state(s)) for s in store.saved)
+    assert PASSWORD not in caplog.text and "123456" not in caplog.text
+    assert consume_cloud_bootstrap(flow.hass, flow.context["unique_id"]) is not None
+
+
+@pytest.mark.asyncio
+async def test_br_email_code_challenge_restores_and_resends_after_the_app_cooldown(monkeypatch, tmp_path, store) -> None:
+    """Restore the pending method and identity without sending duplicate emails."""
+    monkeypatch.setattr(br_flow.time, "time", lambda: 1000)
+    authenticator, transport = _authenticator(monkeypatch, tmp_path, envelope(None), envelope(None))
+    account = {CONF_ACCOUNT: ACCOUNT, CONF_AUTHENTICATION_METHOD: BR_AUTHENTICATION_METHOD_EMAIL_CODE}
+    flow = _flow(monkeypatch, authenticator)
+    await flow.async_step_user({CONF_REGION: REGION_BR})
+    await flow.async_step_account(account)
+    pending = store.saved[-1]
+    store.loaded = _decode_auth_state(REGION_BR, _encode_auth_state(pending))
+
+    flow = _flow(monkeypatch, authenticator)
+    await flow.async_step_user({CONF_REGION: REGION_BR})
+    resumed = await flow.async_step_account(account)
+    assert resumed["step_id"] == "verification"
+    limited = await flow.async_step_verification({"request_new_email_code": True})
+    assert limited["errors"] == {"base": "rate_limited"}
+    assert [r.operation for r in transport.requests] == ["request_login_code"]
+
+    monkeypatch.setattr(br_flow.time, "time", lambda: 1061)
+    resent = await flow.async_step_verification({"request_new_email_code": True})
+    assert resent["step_id"] == "verification" and resent["errors"] == {}
+    assert [r.operation for r in transport.requests] == ["request_login_code", "request_login_code"]
+    assert store.saved[-1].device_id == pending.device_id
+    assert store.saved[-1].verification_requested_at == 1061
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", ["308011", "308012", "550002", "308001"])
+async def test_br_email_code_rejection_keeps_the_challenge_for_an_explicit_retry(monkeypatch, tmp_path, store, code) -> None:
+    authenticator, transport = _authenticator(monkeypatch, tmp_path, envelope(None), envelope(None, code=code), _login())
+    flow = _flow(monkeypatch, authenticator)
+    await flow.async_step_user({CONF_REGION: REGION_BR})
+    await flow.async_step_account({CONF_ACCOUNT: ACCOUNT, CONF_AUTHENTICATION_METHOD: BR_AUTHENTICATION_METHOD_EMAIL_CODE})
+    pending = store.saved[-1]
+    rejected = await flow.async_step_verification({CONF_VERIFICATION_CODE: "999999"})
+    assert rejected["step_id"] == "verification"
+    assert rejected["errors"] == {CONF_VERIFICATION_CODE: "invalid_verification_code"}
+    assert store.saved[-1].device_id == pending.device_id and store.cleared == 0
+    assert [r.operation for r in transport.requests] == ["request_login_code", "login_with_code"]
+    accepted = await flow.async_step_verification({CONF_VERIFICATION_CODE: "123456"})
+    assert accepted["type"] is FlowResultType.CREATE_ENTRY
+    assert [r.operation for r in transport.requests] == ["request_login_code", "login_with_code", "login_with_code"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("blocked_stage", ["request_login_code", "login_with_code"])
+async def test_br_email_code_block_stops_without_password_fallback(monkeypatch, tmp_path, store, blocked_stage) -> None:
+    responses = [html(418, "Request blocked")]
+    if blocked_stage == "login_with_code":
+        responses.insert(0, envelope(None))
+    authenticator, transport = _authenticator(monkeypatch, tmp_path, *responses)
+    flow = _flow(monkeypatch, authenticator)
+    await flow.async_step_user({CONF_REGION: REGION_BR})
+    result = await flow.async_step_account({CONF_ACCOUNT: ACCOUNT, CONF_AUTHENTICATION_METHOD: BR_AUTHENTICATION_METHOD_EMAIL_CODE})
+    if blocked_stage == "login_with_code":
+        result = await flow.async_step_verification({CONF_VERIFICATION_CODE: "123456"})
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert transport.requests[-1].operation == blocked_stage
+    assert len(transport.requests) == len(responses) and store.cleared == 0
+    assert all(request.operation in {"request_login_code", "login_with_code"} for request in transport.requests)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["reauth", "reconfigure"])
+@pytest.mark.parametrize("previous_method", [BR_AUTHENTICATION_METHOD_PASSWORD, BR_AUTHENTICATION_METHOD_EMAIL_CODE])
+async def test_br_existing_entry_can_use_email_code_without_retaining_a_password(
+    monkeypatch, tmp_path, store, mode, previous_method,
+) -> None:
+    previous = GwmCloudCredentials(
+        REGION_BR, "BR", ACCOUNT, PASSWORD, DEVICE, authentication_method=previous_method,
+    )
+    entry = ConfigEntry(
+        data=cloud_entry_data(previous), discovery_keys=MappingProxyType({}), domain=DOMAIN,
+        entry_id="br-entry", minor_version=1, options={CONF_ENABLE_CHARGING_CONTROL: True}, source="user",
+        subentries_data=None, title="GWM Brazil", unique_id=cloud_unique_id(previous), version=1,
+    )
+    authenticator, transport = _authenticator(monkeypatch, tmp_path, envelope(None), _login())
+    flow = config_flow.GwmConfigFlow()
+    flow.hass = _Hass(entry)
+    flow.context = {"source": mode, "entry_id": entry.entry_id}
+    flow._cloud_authenticator = authenticator
+    updates = []
+
+    def finish(updated, **kwargs):
+        assert updated is entry
+        updates.append(kwargs)
+        return flow.async_abort(reason="test_complete")
+
+    monkeypatch.setattr(flow, "async_update_reload_and_abort", finish)
+    method_input = (
+        {CONF_AUTHENTICATION_METHOD: BR_AUTHENTICATION_METHOD_EMAIL_CODE}
+        if previous_method == BR_AUTHENTICATION_METHOD_PASSWORD else {}
+    )
+    if mode == "reauth":
+        await flow.async_step_reauth(dict(entry.data))
+        form = await flow.async_step_reauth_confirm(method_input)
+    else:
+        await flow.async_step_reconfigure({CONF_REGION: REGION_BR})
+        form = await flow.async_step_reconfigure_account({CONF_ACCOUNT: ACCOUNT, **method_input})
+    assert form["step_id"] == "verification"
+    result = await flow.async_step_verification({CONF_VERIFICATION_CODE: "123456"})
+    assert result["reason"] == "test_complete"
+    assert updates[0]["data"][CONF_AUTHENTICATION_METHOD] == BR_AUTHENTICATION_METHOD_EMAIL_CODE
+    assert CONF_PASSWORD not in updates[0]["data"]
+    assert updates[0]["options"][CONF_ENABLE_CHARGING_CONTROL] is True
+    assert [r.operation for r in transport.requests] == ["request_login_code", "login_with_code"]
+
+
+@pytest.mark.asyncio
+async def test_br_reauth_can_switch_from_email_code_back_to_password(monkeypatch, tmp_path, store) -> None:
+    previous = GwmCloudCredentials(
+        REGION_BR, "BR", ACCOUNT, device_id=DEVICE, authentication_method=BR_AUTHENTICATION_METHOD_EMAIL_CODE,
+    )
+    entry = ConfigEntry(
+        data=cloud_entry_data(previous), discovery_keys=MappingProxyType({}), domain=DOMAIN,
+        entry_id="br-entry", minor_version=1, options={}, source="user", subentries_data=None,
+        title="GWM Brazil", unique_id=cloud_unique_id(previous), version=1,
+    )
+    authenticator, transport = _authenticator(monkeypatch, tmp_path, _login(), envelope(VEHICLES))
+    flow = config_flow.GwmConfigFlow()
+    flow.hass = _Hass(entry)
+    flow.context = {"source": "reauth", "entry_id": entry.entry_id}
+    flow._cloud_authenticator = authenticator
+    updates = []
+
+    def finish(updated, **kwargs):
+        updates.append(kwargs)
+        return flow.async_abort(reason="test_complete")
+
+    monkeypatch.setattr(flow, "async_update_reload_and_abort", finish)
+    await flow.async_step_reauth(dict(entry.data))
+    result = await flow.async_step_reauth_confirm({
+        CONF_AUTHENTICATION_METHOD: BR_AUTHENTICATION_METHOD_PASSWORD, CONF_PASSWORD: PASSWORD,
+    })
+    assert result["reason"] == "test_complete"
+    assert updates[0]["data"][CONF_PASSWORD] == PASSWORD
+    assert CONF_AUTHENTICATION_METHOD not in updates[0]["data"]
+    assert [r.operation for r in transport.requests] == ["login", "acquire_vehicles"]
+
+
+@pytest.mark.asyncio
+async def test_br_email_code_session_restores_and_retries_transient_refresh_on_the_next_poll(monkeypatch, tmp_path) -> None:
+    """Exercise actual private storage, startup, failed renewal, recovery, and another restart."""
+    from custom_components.gwm_ora.gwm_client.errors import GwmHttpError
+
+    credentials = GwmCloudCredentials(
+        REGION_BR, "BR", ACCOUNT, device_id=DEVICE, authentication_method=BR_AUTHENTICATION_METHOD_EMAIL_CODE,
+    )
+    regional = credentials.client_credentials()
+    state = replace(
+        BrAuthState.for_credentials(regional),
+        tokens=BrTokens(fake_jwt(1), "synthetic-refresh", 1.0, gw_id="synthetic-gw-id"),
+    )
+    entry = ConfigEntry(
+        data=cloud_entry_data(credentials), discovery_keys=MappingProxyType({}), domain=DOMAIN,
+        entry_id="br-entry", minor_version=1, options={}, source="user", subentries_data=None,
+        title="GWM Brazil", unique_id=cloud_unique_id(credentials), version=1,
+    )
+    hass = HomeAssistant(str(tmp_path))
+    store = GwmCloudStateStore(hass, entry.unique_id)
+    await store.async_save_auth_state(credentials, state)
+    context = _context(tmp_path)
+    monkeypatch.setattr(integration, "load_installed_br_context", lambda: context)
+    bootstrap = await integration._async_load_cloud_bootstrap_once(hass, entry, store)
+    transport = FakeTransport(html(503, "Temporarily unavailable"), _refresh(), envelope(VEHICLES), envelope(STATUS))
+    monkeypatch.setattr(runtime.AiohttpTransport, "create_owned", lambda **kwargs: transport)
+    cloud = runtime.GwmCloudClient.from_entry_data(dict(entry.data), entry.unique_id, bootstrap, state_store=store)
+    try:
+        with pytest.raises(GwmHttpError):
+            await cloud.async_get_vehicle_data()
+        fresh_store = GwmCloudStateStore(HomeAssistant(str(tmp_path)), entry.unique_id)
+        assert await fresh_store.async_load_auth_state(dict(entry.data)) == state
+        data = await cloud.async_get_vehicle_data()
+        assert data
+        assert [r.operation for r in transport.requests] == [
+            "refresh_token", "refresh_token", "acquire_vehicles", "get_last_status",
+        ]
+    finally:
+        await cloud.aclose()
+    restarted_store = GwmCloudStateStore(HomeAssistant(str(tmp_path)), entry.unique_id)
+    renewed = await restarted_store.async_load_auth_state(dict(entry.data))
+    assert renewed.tokens.refresh_token == "rotated-refresh"
+    assert renewed.authentication_method is BrAuthenticationMethod.EMAIL_CODE
+
+
 def test_br_region_is_offered_with_a_br_only_country_selector() -> None:
     """Check that the BR region is offered with a country selector limited to BR."""
     assert REGION_BR in CONFIGURABLE_CLOUD_REGIONS
     assert {"value": REGION_BR, "label": "Brazil"} in config_flow._REGION_OPTIONS
     schema = config_flow._account_schema(REGION_BR)
     keys = {marker.schema: marker for marker in schema.schema}
-    assert set(keys) == {CONF_COUNTRY, CONF_ACCOUNT, CONF_PASSWORD}
+    assert set(keys) == {CONF_COUNTRY, CONF_ACCOUNT, CONF_PASSWORD, CONF_AUTHENTICATION_METHOD}
     assert schema({CONF_ACCOUNT: ACCOUNT, CONF_PASSWORD: PASSWORD})[CONF_COUNTRY] == "BR"
     with pytest.raises(vol.Invalid):
         schema({CONF_COUNTRY: "DE", CONF_ACCOUNT: ACCOUNT, CONF_PASSWORD: PASSWORD})
@@ -348,10 +569,10 @@ async def test_br_country_other_than_br_is_rejected(monkeypatch: pytest.MonkeyPa
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("needs_verification", [False, True])
-async def test_br_reauth_asks_only_for_the_password_and_drops_stale_command_options(
+async def test_br_reauth_offers_a_method_and_keeps_password_login_compatible(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, store: _Store, needs_verification: bool
 ) -> None:
-    """Check that BR reauth asks only for the password and drops stale command options."""
+    """Keep the legacy password path and permission cleanup while offering code sign-in."""
     credentials = _credentials()
     entry = ConfigEntry(
         data=cloud_entry_data(credentials),
@@ -387,7 +608,7 @@ async def test_br_reauth_asks_only_for_the_password_and_drops_stale_command_opti
 
     monkeypatch.setattr(flow, "async_update_reload_and_abort", update_and_abort)
     form = await flow.async_step_reauth(dict(entry.data))
-    assert set(form["data_schema"].schema) == {CONF_PASSWORD}
+    assert set(form["data_schema"].schema) == {CONF_PASSWORD, CONF_AUTHENTICATION_METHOD}
     result = await flow.async_step_reauth_confirm({CONF_PASSWORD: "New-Password-2"})
 
     if needs_verification:
@@ -1058,13 +1279,15 @@ async def test_br_signing_outage_preserves_disk_session_and_recovers_after_resta
 @pytest.mark.asyncio
 @pytest.mark.parametrize("code", ["607007", "607012", "607099"])
 @pytest.mark.parametrize("operation", ["acquire_vehicles", "get_last_status"])
-async def test_br_entry_setup_keeps_rotated_tokens_after_signing_failure(monkeypatch, tmp_path, code, operation) -> None:
+@pytest.mark.parametrize("method", [BR_AUTHENTICATION_METHOD_PASSWORD, BR_AUTHENTICATION_METHOD_EMAIL_CODE])
+async def test_br_entry_setup_keeps_rotated_tokens_after_signing_failure(monkeypatch, tmp_path, code, operation, method) -> None:
     """Retry real entry setup from disk after refresh succeeds but its first read fails."""
     from homeassistant.exceptions import ConfigEntryNotReady
 
-    credentials = _credentials()
+    credentials = GwmCloudCredentials(REGION_BR, "BR", ACCOUNT, PASSWORD, DEVICE, authentication_method=method)
     unique_id = cloud_unique_id(credentials)
     entry_data = cloud_entry_data(credentials)
+    assert (CONF_PASSWORD in entry_data) == (method == BR_AUTHENTICATION_METHOD_PASSWORD)
     context = _context(tmp_path)
     monkeypatch.setattr(integration, "load_installed_br_context", lambda: context)
     monkeypatch.setattr(integration, "_async_register_services", lambda hass: None)
@@ -2057,10 +2280,11 @@ async def test_br_session_takeover_retires_the_session_and_requests_reauthentica
 
 
 @pytest.mark.asyncio
-async def test_br_entry_startup_preserves_a_pending_email_challenge_on_disk(monkeypatch, tmp_path) -> None:
+@pytest.mark.parametrize("method", [BR_AUTHENTICATION_METHOD_PASSWORD, BR_AUTHENTICATION_METHOD_EMAIL_CODE])
+async def test_br_entry_startup_preserves_a_pending_email_challenge_on_disk(monkeypatch, tmp_path, method) -> None:
     import time
 
-    credentials = _credentials()
+    credentials = GwmCloudCredentials(REGION_BR, "BR", ACCOUNT, PASSWORD, DEVICE, authentication_method=method)
     unique_id = cloud_unique_id(credentials)
     pending = replace(
         BrAuthState.for_credentials(credentials.client_credentials()), verification_requested_at=time.time(),
@@ -2085,9 +2309,10 @@ async def test_br_entry_startup_preserves_a_pending_email_challenge_on_disk(monk
     fresh = GwmCloudStateStore(HomeAssistant(str(tmp_path)), unique_id)
     restored = await fresh.async_load_auth_state(dict(entry.data))
     assert restored == pending
-    authenticator, transport = _authenticator(
-        monkeypatch, tmp_path, envelope(None, code="308103"), envelope(None), _login(), envelope(VEHICLES),
-    )
+    responses = [_login()] if method == BR_AUTHENTICATION_METHOD_EMAIL_CODE else [
+        envelope(None, code="308103"), envelope(None), _login(), envelope(VEHICLES),
+    ]
+    authenticator, transport = _authenticator(monkeypatch, tmp_path, *responses)
     challenge = await authenticator.async_authenticate(credentials, state=restored)
     assert isinstance(challenge, br_flow.BrVerificationRequired)
     assert challenge.code_requested is False
@@ -2097,7 +2322,10 @@ async def test_br_entry_startup_preserves_a_pending_email_challenge_on_disk(monk
     assert isinstance(result, BrAuthenticated)
     assert result.state.device_id == pending.device_id
     assert result.state.verification_requested_at is None
-    assert [request.operation for request in transport.requests] == ["login", "verify_code", "login", "acquire_vehicles"]
+    expected = ["login_with_code"] if method == BR_AUTHENTICATION_METHOD_EMAIL_CODE else [
+        "login", "verify_code", "login", "acquire_vehicles",
+    ]
+    assert [request.operation for request in transport.requests] == expected
 
 
 @pytest.mark.asyncio

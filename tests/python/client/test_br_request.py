@@ -40,7 +40,7 @@ DEVICE = "0123456789abcdef0123456789abcdef"
 
 
 @pytest.mark.parametrize("operation", [
-    "login", "request_verification", "verify_code", "refresh_token", "acquire_vehicles", "get_last_status", "set_charging_plan",
+    "login", "login_with_code", "request_verification", "request_login_code", "verify_code", "refresh_token", "acquire_vehicles", "get_last_status", "set_charging_plan",
 ])
 def test_every_brazil_operation_signs_the_wire_body_and_canonical_query(context, monkeypatch, operation) -> None:
     """Cover the app login path, GET sorting, and POST query-plus-body signing."""
@@ -51,10 +51,12 @@ def test_every_brazil_operation_signs_the_wire_body_and_canonical_query(context,
         "access_token": "synthetic-access", "refresh_token": "synthetic-refresh",
         "gw_id": "synthetic-gw-id", "device_id": DEVICE,
     }
-    auth_operation = operation in {"login", "request_verification", "verify_code"}
+    auth_operation = operation in {"login", "login_with_code", "request_verification", "request_login_code", "verify_code"}
     if auth_operation:
         kwargs = {"credentials": BrCredentials.from_password("a+b@example.invalid", "Synthetic1", DEVICE)}
-        if operation == "verify_code":
+        if operation in {"login_with_code", "request_login_code"}:
+            kwargs["credentials"] = BrCredentials.from_email_code("a+b@example.invalid", DEVICE)
+        if operation in {"verify_code", "login_with_code"}:
             kwargs["verification_code"] = "123456"
     elif operation == "refresh_token":
         kwargs["device_id"] = DEVICE
@@ -170,6 +172,33 @@ def test_app_requests_headers_and_urls(context) -> None:
         operation="get_last_status", ssl_context=context, access_token="tok-a", refresh_token="tok-r", vehicle_id="SYNTHETICVIN000001"
     )
     assert status.url.endswith("/vehicle/getLastStatus?vin=SYNTHETICVIN000001&flag=true")
+
+
+def test_email_code_requests_match_the_app_type_three_flow() -> None:
+    """Request a code and exchange it directly using the APK's names and JSON types."""
+    credentials = BrCredentials.from_email_code("someone@example.invalid", DEVICE)
+    context = ssl.create_default_context()
+    requested = prepare_br_request(operation="request_login_code", ssl_context=context, credentials=credentials)
+    assert requested.url == "https://br-h5-gateway.gwmcloud.com/app-api/api/v2.0/userAuth/getVerifyCodeForNewCountry"
+    assert json.loads(requested.body) == {
+        "type": "3", "account": "someone@example.invalid", "accountType": "2",
+        "countryCode": "55", "validCodeMode": 1,
+        "operateCode": "", "captchaType": "", "captchaId": "", "token": "",
+    }
+    login = prepare_br_request(
+        operation="login_with_code", ssl_context=context, credentials=credentials, verification_code="123456",
+    )
+    assert login.url == "https://br-h5-gateway.gwmcloud.com/app-api/api/v2.0/userAuth/loginWithVerifyCode"
+    assert json.loads(login.body) == {
+        "account": "someone@example.invalid", "verifyCode": "123456", "accountType": "2",
+        "deviceId": DEVICE, "appType": "0", "countryCode": "55", "agreement": [1, 2],
+        "pushToken": None, "country": "BR", "validCodeMode": 1,
+    }
+    assert login.headers["deviceId"] == login.headers["iccid"] == DEVICE
+    with pytest.raises(ValueError, match="^br_request_invalid$"):
+        prepare_br_request(operation="login_with_code", ssl_context=context, credentials=credentials)
+    with pytest.raises(ValueError, match="^br_request_invalid$"):
+        prepare_br_request(operation="login", ssl_context=context, credentials=credentials)
 
 
 def test_refresh_endpoint_is_the_h5_host_contract() -> None:
@@ -336,7 +365,7 @@ def test_brazil_verification_requests_use_the_signed_app_gateway(operation, code
     assert "password" not in payload
 
 
-@pytest.mark.parametrize("operation", ["login", "request_verification", "verify_code", "refresh_token"])
+@pytest.mark.parametrize("operation", ["login", "login_with_code", "request_verification", "request_login_code", "verify_code", "refresh_token"])
 @pytest.mark.parametrize("code", [[], {}, None, 0, True, ""])
 def test_malformed_brazil_auth_codes_raise_schema_errors(operation, code) -> None:
     """Malformed codes cannot escape as TypeError or retire recoverable credentials."""

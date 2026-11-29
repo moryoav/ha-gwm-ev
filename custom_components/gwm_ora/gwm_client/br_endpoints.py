@@ -1,7 +1,7 @@
 """Allowlisted Brazil (BR) hosts, paths and header sets, read-only.
 
 Nothing here can express a command except the opt-in charging-plan write
-(``setChargingPlan``): the password login, the two vehicle reads, the token
+(``setChargingPlan``): password and code sign-in, the two vehicle reads, the token
 refresh and that one route exist. Any other operation fails closed.
 """
 
@@ -55,7 +55,9 @@ class BrEndpoint:
 _ENDPOINTS: Final = MappingProxyType(
     {
         "login": BrEndpoint("POST", BR_AUTH_BASE_URL, "userAuth/loginWithPassword", False),
+        "login_with_code": BrEndpoint("POST", BR_AUTH_BASE_URL, "userAuth/loginWithVerifyCode", False),
         "request_verification": BrEndpoint("POST", BR_AUTH_BASE_URL, "userAuth/getVerifyCode", False),
+        "request_login_code": BrEndpoint("POST", BR_AUTH_BASE_URL, "userAuth/getVerifyCodeForNewCountry", False),
         "verify_code": BrEndpoint("POST", BR_AUTH_BASE_URL, "userAuth/checkVerifyCode", False),
         "acquire_vehicles": BrEndpoint("GET", BR_APP_BASE_URL, "globalapp/vehicle/acquireVehicles", True),
         "get_last_status": BrEndpoint("GET", BR_APP_BASE_URL, "vehicle/getLastStatus", True),

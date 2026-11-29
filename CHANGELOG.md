@@ -8,6 +8,10 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ## [Unreleased]
 
+### Brazil
+
+- **Added** an experimental email-code sign-in option following My GWM Brasil 1.4.3, with a type-3 code request and direct `loginWithVerifyCode` exchange. Preserved pending-code state and installation identity across restarts, added an explicit resend after 60 seconds, and stored successful tokens before vehicle discovery for recovery after transient read failures ([#79](https://github.com/moryoav/ha-gwm-ev/issues/79)).
+
 ## [0.20.1] - 2026-11-26
 
 ### Brazil

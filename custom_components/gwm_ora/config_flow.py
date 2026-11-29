@@ -37,6 +37,8 @@ from .cloud_storage import (
 from .const import (
     ANZ_AUTHENTICATION_METHOD_CURRENT,
     ANZ_AUTHENTICATION_METHOD_LEGACY,
+    BR_AUTHENTICATION_METHOD_EMAIL_CODE,
+    BR_AUTHENTICATION_METHOD_PASSWORD,
     CONF_ACCOUNT,
     CONF_ALLOW_SESSION_RECLAIM,
     CONF_AUTHENTICATION_METHOD,
@@ -127,6 +129,10 @@ _ANZ_AUTHENTICATION_OPTIONS = [
         "label": "Legacy add-on-compatible login",
     },
 ]
+_BR_AUTHENTICATION_OPTIONS = [
+    {"value": BR_AUTHENTICATION_METHOD_PASSWORD, "label": "Password with device verification"},
+    {"value": BR_AUTHENTICATION_METHOD_EMAIL_CODE, "label": "Email verification code (test)"},
+]
 _DEFAULT_COUNTRIES = {
     REGION_EU: "DE",
     REGION_ANZ: "AU",
@@ -206,6 +212,19 @@ def _br_options_after_authentication(
     return {key: value for key, value in options.items() if key not in blocked}
 
 
+def _br_authentication_fields(defaults: dict[str, Any]) -> dict[vol.Marker, object]:
+    """Offer code-first Brazil sign-in in setup and reauthentication."""
+    return {
+        vol.Required(
+            CONF_AUTHENTICATION_METHOD,
+            default=defaults.get(CONF_AUTHENTICATION_METHOD, BR_AUTHENTICATION_METHOD_PASSWORD),
+        ): selector.SelectSelector(selector.SelectSelectorConfig(
+            options=_BR_AUTHENTICATION_OPTIONS, mode=selector.SelectSelectorMode.DROPDOWN,
+        )),
+        vol.Optional(CONF_PASSWORD): _password_selector(),
+    }
+
+
 def _account_schema(
     region: str,
     defaults: dict[str, Any] | None = None,
@@ -245,7 +264,9 @@ def _account_schema(
         )
 
     fields[vol.Required(CONF_ACCOUNT, default=defaults.get(CONF_ACCOUNT, ""))] = str
-    if region != REGION_CHINA:
+    if region == REGION_BR:
+        fields.update(_br_authentication_fields(defaults))
+    elif region != REGION_CHINA:
         fields[vol.Required(CONF_PASSWORD)] = _password_selector()
     if region == REGION_RUSSIA:
         fields[vol.Optional(
@@ -529,6 +550,14 @@ class GwmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         if user_input is not None:
             try:
                 password = None if region == REGION_CHINA else user_input.get(CONF_PASSWORD)
+                authentication_method = None
+                if region == REGION_ANZ:
+                    authentication_method = str(entry.data.get(CONF_AUTHENTICATION_METHOD, ANZ_AUTHENTICATION_METHOD_LEGACY))
+                elif region == REGION_BR:
+                    authentication_method = user_input.get(
+                        CONF_AUTHENTICATION_METHOD,
+                        entry.data.get(CONF_AUTHENTICATION_METHOD, BR_AUTHENTICATION_METHOD_PASSWORD),
+                    )
                 self._cloud_credentials = GwmCloudCredentials(
                     region=region,
                     country=str(entry.data.get(CONF_COUNTRY, _DEFAULT_COUNTRIES[region])),
@@ -536,16 +565,7 @@ class GwmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                     password=password,
                     device_id=generate_device_id(),
                     russia_certificate_enrollment=entry.data.get(CONF_RUSSIA_CERTIFICATE_ENROLLMENT, False),
-                    authentication_method=(
-                        str(
-                            entry.data.get(
-                                CONF_AUTHENTICATION_METHOD,
-                                ANZ_AUTHENTICATION_METHOD_LEGACY,
-                            )
-                        )
-                        if region == REGION_ANZ
-                        else None
-                    ),
+                    authentication_method=authentication_method,
                 )
                 self._auth_state = None
                 self._anz_session_reclaim_confirmed = False
@@ -566,6 +586,8 @@ class GwmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if region == REGION_CHINA
             else vol.Schema({vol.Required(CONF_PASSWORD): _password_selector()})
         )
+        if region == REGION_BR:
+            schema = vol.Schema(_br_authentication_fields({**entry.data, **(user_input or {})}))
         return self.async_show_form(
             step_id="reauth_confirm",
             data_schema=schema,
@@ -623,6 +645,11 @@ class GwmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
+                if self._cloud_region == REGION_BR:
+                    user_input = {
+                        CONF_AUTHENTICATION_METHOD: defaults.get(CONF_AUTHENTICATION_METHOD, BR_AUTHENTICATION_METHOD_PASSWORD),
+                        **user_input,
+                    }
                 self._cloud_credentials = self._credentials_from_input(
                     self._cloud_region,
                     user_input,
@@ -657,6 +684,11 @@ class GwmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         region: str,
         user_input: dict[str, Any],
     ) -> GwmCloudCredentials:
+        authentication_method = None
+        if region == REGION_ANZ:
+            authentication_method = user_input.get(CONF_AUTHENTICATION_METHOD, ANZ_AUTHENTICATION_METHOD_CURRENT)
+        elif region == REGION_BR:
+            authentication_method = user_input.get(CONF_AUTHENTICATION_METHOD, BR_AUTHENTICATION_METHOD_PASSWORD)
         return GwmCloudCredentials(
             region=region,
             country=str(user_input.get(CONF_COUNTRY, _DEFAULT_COUNTRIES[region])),
@@ -664,14 +696,7 @@ class GwmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             password=None if region == REGION_CHINA else user_input.get(CONF_PASSWORD),
             device_id=generate_device_id(),
             russia_certificate_enrollment=user_input.get(CONF_RUSSIA_CERTIFICATE_ENROLLMENT, False),
-            authentication_method=(
-                user_input.get(
-                    CONF_AUTHENTICATION_METHOD,
-                    ANZ_AUTHENTICATION_METHOD_CURRENT,
-                )
-                if region == REGION_ANZ
-                else None
-            ),
+            authentication_method=authentication_method,
         )
 
     async def _async_authenticate(
@@ -895,9 +920,15 @@ class GwmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             ).async_save_auth_state(credentials, result.state)
             stage_cloud_bootstrap(self.hass, unique_id, bootstrap)
             self._cloud_credentials = None
+            updated_data = dict(entry.data)
+            if credentials.region == REGION_BR:
+                updated_data.pop(CONF_AUTHENTICATION_METHOD, None)
+            updated_data.update(data)
+            if credentials.region == REGION_BR and credentials.authentication_method == BR_AUTHENTICATION_METHOD_EMAIL_CODE:
+                updated_data.pop(CONF_PASSWORD, None)
             return self.async_update_reload_and_abort(
                 entry,
-                data={**entry.data, **data},
+                data=updated_data,
                 title=title,
                 **(
                     {"options": _apac_options_after_authentication(entry.options, preserve_consent=True)}

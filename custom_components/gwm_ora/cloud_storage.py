@@ -25,6 +25,7 @@ from .cloud_auth import (
 )
 from .const import (
     ANZ_AUTHENTICATION_METHOD_LEGACY,
+    BR_AUTHENTICATION_METHOD_EMAIL_CODE,
     CONF_ACCOUNT,
     CONF_AUTHENTICATION_METHOD,
     CONF_COUNTRY,
@@ -736,6 +737,8 @@ def cloud_authentication_context_binding(
     ]
     if credentials.region == REGION_ANZ and credentials.authentication_method != ANZ_AUTHENTICATION_METHOD_LEGACY:
         values.append(credentials.authentication_method or "")
+    if credentials.region == REGION_BR and credentials.authentication_method == BR_AUTHENTICATION_METHOD_EMAIL_CODE:
+        values.append(credentials.authentication_method)
     for value in values:
         encoded = value.encode("utf-8", errors="strict")
         digest.update(len(encoded).to_bytes(8, "big"))

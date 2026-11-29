@@ -68,6 +68,8 @@ def _assert_private(caplog):
 
 @pytest.mark.parametrize(("operation", "path", "version", "region", "stage"), [
     ("login", "userAuth/loginWithPassword", "v2.0", "eu", "password_login"),
+    ("login_with_code", "userAuth/loginWithVerifyCode", "v2.0", "br", "email_code_login"),
+    ("request_login_code", "userAuth/getVerifyCodeForNewCountry", "v2.0", "br", "request_email_code"),
     ("refresh_token", "userAuth/refreshToken", "v1.0", "eu", "token_refresh"),
     ("request_verification", "userAuth/getVerifyCode", "v2.0", "eu", "request_verification"),
     ("verify_code", "userAuth/checkVerifyCode", "v2.0", "eu", "verify_code"),
