@@ -1387,12 +1387,13 @@ class GwmCloudClient:
                         await self._async_renew_session(current_state, trigger=trigger)
                     except GwmApiError as renewal_error:
                         if (
-                            type(current_state) is ChinaAuthState and not current_state.complete
+                            type(current_state) is ChinaAuthState and current_state.gtsp_platform_retry_available
                             and type(renewal_error) is GwmAuthenticationError
                             and renewal_error.api_code is None
                             and renewal_error.operation in {"initialize_bean_tech", "initialize_auto_ai"}
                         ):
-                            # Keep G-App credentials available for another platform initialization attempt.
+                            retry_state = replace(current_state, gtsp_platform_retry_available=False)
+                            await self._async_publish_china_partial_state(retry_state)
                             raise GwmApiError(operation=renewal_error.operation) from None
                         risk_control_required = self.region == REGION_CHINA and renewal_error.api_code == "1013"
                         if not self._is_session_expired(renewal_error) and not risk_control_required:

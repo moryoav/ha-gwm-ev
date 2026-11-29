@@ -251,6 +251,7 @@ class ChinaAuthState:
     auto_ai_gw_id: str | None = field(default=None, repr=False)
     verification_requested_at: datetime | None = field(default=None, repr=False)
     gtsp_renewal_attempted: bool = field(default=False, compare=False, repr=False)
+    gtsp_platform_retry_available: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
         if (
@@ -259,6 +260,8 @@ class ChinaAuthState:
             or not isinstance(self.device_id, str)
             or _DEVICE_ID.fullmatch(self.device_id) is None
             or type(self.gtsp_renewal_attempted) is not bool
+            or type(self.gtsp_platform_retry_available) is not bool
+            or (self.gtsp_platform_retry_available and (not self.has_g_app or self.complete))
         ):
             raise ValueError("auth_state_invalid")
         token_values = (
@@ -623,6 +626,7 @@ class ChinaClient:
             async with asyncio.timeout_at(deadline.expires_at):
                 refreshed = await self._refresh_g_app(credentials, state, deadline=deadline) if state.complete else state
             if proactive:
+                refreshed = replace(refreshed, gtsp_platform_retry_available=True)
                 self._revoke_session()
             if on_state is not None:
                 await on_state(refreshed)
@@ -996,9 +1000,7 @@ class ChinaClient:
             return ChinaAuthenticated(state=candidate), vehicles
 
         if candidate.has_g_app:
-            return await self._initialize_and_validate(
-                credentials, candidate, deadline=deadline, resume_saved_g_app=True,
-            )
+            return await self._initialize_and_validate(credentials, _without_downstream(candidate), deadline=deadline)
 
         if not allow_sms_login:
             raise GwmAuthenticationError(operation="login")
@@ -1146,7 +1148,6 @@ class ChinaClient:
         partial: ChinaAuthState,
         *,
         deadline: _Deadline,
-        resume_saved_g_app: bool = False,
     ) -> tuple[ChinaAuthenticationResult, tuple[ChinaVehicle, ...] | None]:
         partial = _without_downstream(partial)
         if not partial.has_g_app:
@@ -1164,6 +1165,7 @@ class ChinaClient:
         failures: list[str] = []
         risk_control = False
         authentication_error: GwmAuthenticationError | None = None
+        used_gtsp_retry = False
         try:
             async with asyncio.TaskGroup() as group:
                 bean_task = group.create_task(
@@ -1187,8 +1189,9 @@ class ChinaClient:
         except* GwmAuthenticationError as group_error:
             for error in _flatten_client_errors(group_error):
                 if isinstance(error, GwmAuthenticationError):
-                    if resume_saved_g_app and error.api_code is None:
+                    if partial.gtsp_platform_retry_available and error.api_code is None:
                         failures.append(_initialization_failure_label(error))
+                        used_gtsp_retry = True
                     elif authentication_error is None:
                         authentication_error = error
         except* GwmClientError as group_error:
@@ -1201,7 +1204,7 @@ class ChinaClient:
             raise authentication_error
         if failures:
             return ChinaInitializationRequired(
-                state=partial,
+                state=replace(partial, gtsp_platform_retry_available=False) if used_gtsp_retry else partial,
                 failures=tuple(sorted(set(failures))),
             ), None
         bean_result = bean_task.result()
@@ -3734,6 +3737,7 @@ def _apply_platform_results(
         auto_ai_token_id=auto_ai_token_id,
         auto_ai_user_id=auto_ai_user_id,
         auto_ai_gw_id=auto_ai_gw_id,
+        gtsp_platform_retry_available=False,
     )
     if not state.complete:
         raise GwmSchemaError(operation="login")

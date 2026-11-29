@@ -648,7 +648,10 @@ async def test_only_successful_scheduled_gtsp_poll_claims_renewal_and_keeps_reje
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("outcome", ["auto-ai-404", "unload-cancellation", "poll-retry-401", "startup-retry-401"])
+@pytest.mark.parametrize("outcome", [
+    "auto-ai-404", "unload-cancellation", "poll-retry-401", "startup-retry-401",
+    "poll-persistent-401", "startup-persistent-401",
+])
 async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resumed_after_restart(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, outcome: str,
 ) -> None:
@@ -683,32 +686,44 @@ async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resume
         await initializing.wait()
     assert coordinator.last_update_success
     assert coordinator.vehicles[0]["platform"] == "gtsp"
-    restarted_hass = HomeAssistant(str(tmp_path))
     restarted_entry, _, _ = _china_entry_and_bootstrap()
-    saved = await cloud_state_store(restarted_hass, restarted_entry.unique_id or "").async_load_auth_state(dict(entry.data))
+    independent_store = cloud_state_store(HomeAssistant(str(tmp_path)), restarted_entry.unique_id or "")
+    saved = await independent_store.async_load_auth_state(dict(entry.data))
     assert isinstance(saved, ChinaAuthState)
     assert (saved.g_token, saved.g_refresh_token) == ("rotated-access", "rotated-refresh")
     assert saved.has_g_app and not saved.complete
     if not cancel_on_unload:
         await hass.async_block_till_done(wait_background_tasks=True)
-    if outcome == "poll-retry-401":
-        transport.plans["initialize_bean_tech"].append(responses["bean_tech"])
-        transport.plans["initialize_auto_ai"].append(_response({}, status=401))
-        with pytest.raises(GwmApiError) as rejected:
-            await entry.runtime_data.cloud.async_get_vehicle_data()
-        assert type(rejected.value) is GwmApiError
-        assert rejected.value.operation == "initialize_auto_ai"
+    if outcome.startswith("poll-"):
+        errors = (GwmApiError, GwmAuthenticationError) if outcome == "poll-persistent-401" else (GwmApiError,)
+        for error in errors:
+            transport.plans["initialize_bean_tech"].append(responses["bean_tech"])
+            transport.plans["initialize_auto_ai"].append(_response({}, status=401))
+            with pytest.raises(error) as rejected:
+                await entry.runtime_data.cloud.async_get_vehicle_data()
+            assert type(rejected.value) is error
+            assert rejected.value.operation == "initialize_auto_ai"
     assert await async_unload_entry(hass, entry)
     assert transport.close_calls == 1
 
-    if outcome == "startup-retry-401":
-        rejected_transport = _FakeTransport(
-            initialize_bean_tech=[responses["bean_tech"]], initialize_auto_ai=[_response({}, status=401)],
+    restarted_hass = HomeAssistant(str(tmp_path))
+    if outcome.startswith("startup-"):
+        errors = (
+            (ConfigEntryNotReady, ConfigEntryAuthFailed) if outcome == "startup-persistent-401" else (ConfigEntryNotReady,)
         )
-        with pytest.raises(ConfigEntryNotReady, match="initialization"):
-            await _async_setup_gtsp_test_entry(monkeypatch, restarted_hass, restarted_entry, rejected_transport)
+        for error in errors:
+            rejected_transport = _FakeTransport(
+                initialize_bean_tech=[responses["bean_tech"]], initialize_auto_ai=[_response({}, status=401)],
+            )
+            with pytest.raises(error):
+                await _async_setup_gtsp_test_entry(monkeypatch, restarted_hass, restarted_entry, rejected_transport)
+            restarted_hass = HomeAssistant(str(tmp_path))
     latest_store = cloud_state_store(HomeAssistant(str(tmp_path)), restarted_entry.unique_id or "")
-    assert await latest_store.async_load_auth_state(dict(entry.data)) == saved
+    if outcome.endswith("persistent-401"):
+        assert await latest_store.async_load_auth_state(dict(entry.data)) is None
+        return
+    expected = replace(saved, gtsp_platform_retry_available=False) if outcome.endswith("retry-401") else saved
+    assert await latest_store.async_load_auth_state(dict(entry.data)) == expected
 
     restarted_transport = _FakeTransport(
         initialize_bean_tech=[responses["bean_tech"]], initialize_auto_ai=[responses["auto_ai"]],

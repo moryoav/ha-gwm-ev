@@ -970,6 +970,7 @@ def _encode_auth_state(state: CloudAuthState) -> dict[str, Any]:
             "auto_ai_user_id": state.auto_ai_user_id,
             "auto_ai_gw_id": state.auto_ai_gw_id,
             **({"gtsp_renewal_attempted": True} if state.gtsp_renewal_attempted else {}),
+            **({"gtsp_platform_retry_available": True} if state.gtsp_platform_retry_available else {}),
         }
     raise ValueError("auth_state_invalid")
 
@@ -1090,11 +1091,13 @@ def _decode_auth_state(region: str, data: object) -> CloudAuthState:
             "auto_ai_user_id",
             "auto_ai_gw_id",
         }
-        _require_keys(data, {*common, "kind", *names} | ({"gtsp_renewal_attempted"} & data.keys()))
+        optional = {"gtsp_renewal_attempted", "gtsp_platform_retry_available"}
+        _require_keys(data, {*common, "kind", *names} | (optional & data.keys()))
         return ChinaAuthState(
             **common,
             **{name: _optional_text(data[name], 16 * 1024) for name in names},
             gtsp_renewal_attempted=data.get("gtsp_renewal_attempted", False),
+            gtsp_platform_retry_available=data.get("gtsp_platform_retry_available", False),
         )
     raise ValueError("auth_state_invalid")
 

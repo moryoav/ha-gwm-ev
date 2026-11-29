@@ -48,6 +48,10 @@ the BeanTech `accessToken` sent with GTSP status reads. Both expiries must
 be available. A successful scheduled poll can trigger one background attempt
 per set of account credentials, including across a Home Assistant restart.
 
+Recovery from a saved rotation can retry one platform HTTP 401 or 403.
+A second rejection during recovery asks for a fresh sign-in, including
+after a restart.
+
 For a live check, record the approximate time remaining, whether the account
 owns or shares the vehicle, the `GWM GTSP background renewal` outcome, and
 whether scheduled reads continue for the same vehicle past its original expiry.
