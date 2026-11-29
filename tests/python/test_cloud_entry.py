@@ -8,7 +8,7 @@ from dataclasses import replace
 from datetime import timedelta
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from support.br import fake_jwt
@@ -22,6 +22,7 @@ from homeassistant.components.diagnostics import REDACTED
 from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers.update_coordinator import UpdateFailed
 
 from custom_components import gwm_ora
 from custom_components.gwm_ora import (
@@ -66,6 +67,7 @@ from custom_components.gwm_ora.gwm_client import (
     GwmHttpError,
     GwmNetworkError,
     GwmSession,
+    VehicleIdentifier,
 )
 
 _DEVICE_ID = "0123456789abcdef0123456789abcdef"
@@ -726,10 +728,23 @@ async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resume
         pause_auto_ai = True
         transport.plans["initialize_bean_tech"].append(responses["bean_tech"])
         transport.plans["initialize_auto_ai"].append(_response({}, status=401))
-        poll = asyncio.create_task(entry.runtime_data.cloud.async_get_vehicle_data())
+        reauth = Mock()
+        for method in ("async_start_reauth", "async_start_reauth_if_available"):
+            if hasattr(ConfigEntry, method):
+                monkeypatch.setattr(ConfigEntry, method, reauth)
+        cloud = entry.runtime_data.cloud
+        async with cloud._client._request_lock:
+            result_read = asyncio.create_task(
+                cloud.async_get_remote_command_results(VehicleIdentifier(BEAN_VIN), "saved-command-id"),
+            )
+            poll = asyncio.create_task(coordinator._handle_refresh_interval())
+            await asyncio.sleep(0)
         await save_new_sms_challenge(hass)
         with pytest.raises(GwmNetworkError):
-            await poll
+            await result_read
+        await poll
+        assert isinstance(coordinator.last_exception, UpdateFailed)
+        reauth.assert_not_called()
     assert await async_unload_entry(hass, entry)
     assert transport.close_calls == 1
 

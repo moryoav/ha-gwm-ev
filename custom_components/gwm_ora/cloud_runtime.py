@@ -1365,6 +1365,8 @@ class GwmCloudClient:
         try:
             return await action()
         except (GwmAuthenticationError, GwmApiError) as error:
+            if self._china_gtsp_session_retired:
+                raise GwmNetworkError(operation=error.operation) from None
             if self.region == REGION_RUSSIA and is_russia_session_rejected(error):
                 await self._async_raise_russia_session_rejection(error)
             if observed_state is None or not self._is_session_expired(error):
@@ -1373,6 +1375,8 @@ class GwmCloudClient:
 
         try:
             async with self._session_renewal_lock:
+                if self._china_gtsp_session_retired:
+                    raise GwmNetworkError(operation=trigger.operation)
                 await self._async_flush_pending_auth_state()
                 current_state = self._current_auth_state()
                 if current_state is None:
@@ -1417,6 +1421,8 @@ class GwmCloudClient:
             try:
                 return await action()
             except (GwmAuthenticationError, GwmApiError) as retry_error:
+                if self._china_gtsp_session_retired:
+                    raise GwmNetworkError(operation=retry_error.operation) from None
                 if self.region == REGION_RUSSIA and is_russia_session_rejected(retry_error):
                     await self._async_raise_russia_session_rejection(retry_error)
                 if not self._is_session_expired(retry_error):
