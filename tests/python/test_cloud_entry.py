@@ -702,6 +702,51 @@ async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resume
 
 
 @pytest.mark.asyncio
+async def test_gtsp_unload_saves_account_rotation_with_response_in_flight(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any,
+) -> None:
+    entry, _, bootstrap = _china_entry_and_bootstrap()
+    access = fake_jwt(int((CLOCK + timedelta(hours=24)).timestamp()))
+    state = replace(bootstrap.state, sso_token="synthetic-sso", pt_token="synthetic-pt-token",
+                    g_token=access, bean_tech_access_token=access)
+    discovery = {"code": "000000", "data": {"acquireVehiclesList": [{"vin": GTSP_VIN, "belongPlatform": "gtsp"}]}}
+    accepted = asyncio.Event()
+    deliver = asyncio.Event()
+
+    class HoldingTransport(_FakeTransport):
+        async def execute(self, request, **kwargs):
+            response = await super().execute(request, **kwargs)
+            if request.operation == "refresh_token":
+                accepted.set()
+                await deliver.wait()
+            return response
+
+    transport = HoldingTransport(
+        acquire_vehicles=[discovery] * 2, get_last_status=[gtsp_payload()] * 2,
+        refresh_token=[{"code": "000000", "data": {"token": "next-access", "refreshToken": "next-refresh"}}],
+    )
+    hass = HomeAssistant(str(tmp_path))
+    await _async_setup_gtsp_test_entry(monkeypatch, hass, entry, transport, replace(bootstrap, state=state))
+    coordinator = entry.runtime_data.coordinator
+    await coordinator._handle_refresh_interval()
+    async with asyncio.timeout(10):
+        await accepted.wait()
+        unload = asyncio.create_task(async_unload_entry(hass, entry))
+        while not coordinator._shutdown_requested:
+            await asyncio.sleep(0)
+        deliver.set()
+        assert await unload
+
+    restarted_store = cloud_state_store(HomeAssistant(str(tmp_path)), entry.unique_id or "")
+    saved = await restarted_store.async_load_auth_state(dict(entry.data))
+    assert isinstance(saved, ChinaAuthState)
+    assert (saved.g_token, saved.g_refresh_token) == ("next-access", "next-refresh")
+    assert saved.has_g_app and not saved.complete
+    assert transport.calls[-1].operation == "refresh_token"
+    assert transport.close_calls == 1
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "expected"),
     [

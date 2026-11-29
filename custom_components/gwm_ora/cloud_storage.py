@@ -46,6 +46,7 @@ from .gwm_client import (
     EuIssuedIdentity,
     RussiaAuthState,
 )
+from .gwm_client._protocol import _finish_on_cancellation
 from .gwm_client.apac_state import ApacAuthState, decode_apac_state, encode_apac_state
 from .gwm_client.br_state import BrAuthState, decode_br_state, encode_br_state
 from .gwm_client.russia_identity import RussiaIssuedIdentity
@@ -673,18 +674,7 @@ class GwmCloudStateStore:
 
 async def async_finish_cloud_state_save(save: Coroutine[Any, Any, object]) -> None:
     """Finish a private state publication before propagating caller cancellation."""
-    task = asyncio.create_task(save)
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            if task.cancelled():
-                raise
-            cancelled = True
-    task.result()
-    if cancelled:
-        raise asyncio.CancelledError
+    await _finish_on_cancellation(save)
 
 
 # Preserve the existing APAC import contract while sharing the same durability boundary.

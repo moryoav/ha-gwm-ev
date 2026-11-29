@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from . import china_gtsp
 from ._dotnet_json import encode_dotnet_json
-from ._protocol import _Deadline, jwt_expiry
+from ._protocol import _Deadline, _finish_on_cancellation, jwt_expiry
 from .charging import ChargingPlanCommand, ChargingPlanInfo, ChargingPlanItem
 from .china_crypto import (
     AUTO_AI_CKEY,
@@ -618,18 +618,27 @@ class ChinaClient:
         ):
             raise GwmConfigurationError(operation="refresh_token")
 
+        async def refresh_account(deadline: _Deadline) -> ChinaAuthState:
+            # The shielded network phase has its own deadline when the caller is cancelled.
+            async with asyncio.timeout_at(deadline.expires_at):
+                refreshed = await self._refresh_g_app(credentials, state, deadline=deadline) if state.complete else state
+            if proactive:
+                self._revoke_session()
+            if on_state is not None:
+                await on_state(refreshed)
+            return refreshed
+
         async def refresh(deadline: _Deadline) -> tuple[ChinaAuthenticated, tuple[ChinaVehicle, ...], int]:
             if (proactive or self._session is not None) and self._session != state:
                 raise GwmConfigurationError(operation="refresh_token")
-            if not proactive:
-                self._revoke_session()
-            revision = self._session_revision
-            refreshed = await self._refresh_g_app(credentials, state, deadline=deadline) if state.complete else state
             if proactive:
+                # Finish the rotation and its save before cancellation can reach platform initialization.
+                refreshed = await _finish_on_cancellation(refresh_account(deadline))
+                revision = self._session_revision
+            else:
                 self._revoke_session()
                 revision = self._session_revision
-            if on_state is not None:
-                await on_state(refreshed)
+                refreshed = await refresh_account(deadline)
             try:
                 async with asyncio.TaskGroup() as group:
                     bean_task = group.create_task(self._initialize_service(

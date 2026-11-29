@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import json
 import math
 import re
 import ssl
-from collections.abc import Mapping
+from collections.abc import Coroutine, Mapping
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import Protocol
+from typing import Any, Protocol
 from urllib.parse import urlsplit
 
 _OPERATION_ALIAS = re.compile(r"[a-z][a-z0-9_]{0,63}")
@@ -53,6 +54,23 @@ def jwt_expiry(token: str) -> float | None:
         return expiry if math.isfinite(expiry) else None
     except (IndexError, ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
         return None
+
+
+async def _finish_on_cancellation[T](work: Coroutine[Any, Any, T]) -> T:
+    """Join a task before propagating cancellation from its caller."""
+    task = asyncio.create_task(work)
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if task.cancelled():
+                raise
+            cancelled = True
+    result = task.result()
+    if cancelled:
+        raise asyncio.CancelledError
+    return result
 
 
 @dataclass(frozen=True, slots=True)
