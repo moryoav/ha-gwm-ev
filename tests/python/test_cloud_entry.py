@@ -650,6 +650,44 @@ async def test_only_successful_scheduled_gtsp_poll_claims_renewal_and_keeps_reje
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", [False, True], ids=["already-claimed", "new-sms-challenge"])
+async def test_refused_gtsp_claim_preserves_current_sign_in(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, replacement: bool,
+) -> None:
+    entry, credentials, bootstrap = _china_entry_and_bootstrap()
+    access = fake_jwt(int((CLOCK + timedelta(hours=24)).timestamp()))
+    state = replace(bootstrap.state, pt_token="synthetic-pt-token", g_token=access, bean_tech_access_token=access)
+    discovery = {"code": "000000", "data": {"acquireVehiclesList": [{"vin": GTSP_VIN, "belongPlatform": "gtsp"}]}}
+    transport = _FakeTransport(acquire_vehicles=[discovery] * 3, get_last_status=[gtsp_payload()] * 3)
+    hass = HomeAssistant(str(tmp_path))
+    await _async_setup_gtsp_test_entry(monkeypatch, hass, entry, transport, replace(bootstrap, state=state))
+    saved = (
+        replace(ChinaAuthState.for_credentials(credentials.client_credentials()), verification_requested_at=CLOCK)
+        if replacement else replace(state, gtsp_renewal_attempted=True)
+    )
+    await cloud_state_store(hass, entry.unique_id or "").async_save_auth_state(credentials, saved)
+
+    coordinator = entry.runtime_data.coordinator
+    await coordinator._handle_refresh_interval()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator.last_update_success
+    await coordinator.async_refresh()
+    assert coordinator.last_update_success is (not replacement)
+    assert await async_unload_entry(hass, entry)
+    staged = consume_cloud_bootstrap(hass, entry.unique_id)
+    if replacement:
+        assert staged is None
+    else:
+        assert staged is not None and staged.state.gtsp_renewal_attempted
+    restarted_store = cloud_state_store(HomeAssistant(str(tmp_path)), entry.unique_id or "")
+    restored = await restarted_store.async_load_auth_state(dict(entry.data))
+    assert restored == saved
+    assert isinstance(restored, ChinaAuthState)
+    assert restored.gtsp_renewal_attempted is saved.gtsp_renewal_attempted
+    assert all(request.operation != "refresh_token" for request in transport.calls)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", [
     "auto-ai-404", "unload-cancellation", "poll-retry-401", "startup-retry-401",
     "poll-persistent-401", "startup-persistent-401", "poll-stale-401", "startup-stale-401",

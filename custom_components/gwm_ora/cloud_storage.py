@@ -288,12 +288,6 @@ class GwmCloudStateStore:
                 if expected_runtime_state is not None and saved not in (expected_runtime_state, auth_state):
                     return False
                 if (
-                    type(expected_runtime_state) is ChinaAuthState
-                    and not expected_runtime_state.gtsp_renewal_attempted
-                    and type(saved) is ChinaAuthState and saved.gtsp_renewal_attempted
-                ):
-                    return False
-                if (
                     type(saved) is ChinaAuthState and saved.gtsp_renewal_attempted
                     and type(auth_state) is ChinaAuthState and not auth_state.gtsp_renewal_attempted
                     and (saved.g_token, saved.g_refresh_token) == (auth_state.g_token, auth_state.g_refresh_token)
@@ -327,6 +321,27 @@ class GwmCloudStateStore:
         if credentials.region != REGION_CHINA or type(expected) is not ChinaAuthState:
             raise ValueError("auth_state_invalid")
         return await self._async_save_auth_state(credentials, auth_state, expected_runtime_state=expected)
+
+    async def async_claim_china_gtsp_renewal(
+        self, credentials: GwmCloudCredentials, expected: ChinaAuthState,
+    ) -> tuple[ChinaAuthState | None, bool]:
+        """Return the saved session and whether this call recorded its renewal attempt."""
+        if credentials.region != REGION_CHINA or type(expected) is not ChinaAuthState or not expected.complete:
+            raise ValueError("auth_state_invalid")
+        _validate_credentials_for_store(self.unique_id, credentials)
+        async with self._lock:
+            await self._async_ensure_loaded()
+            record = self._record
+            if record is None or not self._record_matches(credentials):
+                return None, False
+            saved = record.auth_state
+            if type(saved) is not ChinaAuthState or saved != expected:
+                return None, False
+            if saved.gtsp_renewal_attempted:
+                return saved, False
+            attempted = replace(saved, gtsp_renewal_attempted=True)
+            await self._async_save(replace(record, auth_state=attempted))
+            return attempted, True
 
     async def async_clear_auth_state(
         self,

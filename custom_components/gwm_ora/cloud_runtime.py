@@ -89,6 +89,7 @@ from .gwm_client import (
     is_overseas_session_expired,
     map_vehicle_snapshot,
 )
+from .gwm_client._protocol import _finish_on_cancellation
 from .gwm_client.apac_auth import ApacCredentials
 from .gwm_client.apac_flow import ApacAuthenticated
 from .gwm_client.apac_identity import _is_validated_context
@@ -783,17 +784,23 @@ class GwmCloudClient:
             regional_credentials = credentials.client_credentials()
             if type(regional_credentials) is not ChinaCredentials:
                 return
-            attempted = replace(observed, gtsp_renewal_attempted=True)
 
-            async def claim() -> None:
-                claimed = await store.async_save_china_auth_state_if_current(credentials, attempted, observed)
-                if claimed and self._bootstrap is bootstrap:
-                    self._bootstrap = replace(bootstrap, state=attempted)
-                    self._china_gtsp_expected_state = attempted
+            async def claim() -> ChinaAuthState | None:
+                saved, claimed = await store.async_claim_china_gtsp_renewal(credentials, observed)
+                if self._bootstrap is not bootstrap:
+                    return None
+                if saved is None:
+                    self._retire_china_gtsp_runtime()
+                    return None
+                self._bootstrap = replace(bootstrap, state=saved)
+                if claimed:
+                    self._china_gtsp_expected_state = saved
+                    return saved
+                return None
 
             try:
-                await async_finish_cloud_state_save(claim())
-                if self._china_gtsp_expected_state is not attempted:
+                attempted = await _finish_on_cancellation(claim())
+                if attempted is None or self._china_gtsp_expected_state is not attempted:
                     return
                 result = await cast(_ChinaReadClient, self._client).refresh_session(
                     regional_credentials, attempted, on_state=self._async_publish_china_partial_state, proactive=True,
