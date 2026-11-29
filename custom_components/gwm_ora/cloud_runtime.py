@@ -557,7 +557,7 @@ class GwmCloudClient:
         self._br_session_superseded = False
         self._china_partial_state: ChinaAuthState | None = None
         self._china_gtsp_expected_state: ChinaAuthState | None = None
-        self._china_gtsp_superseded = False
+        self._china_gtsp_session_retired = False
         self._russia_partial_state: RussiaAuthState | None = None
         self._credentials = credentials
         self._state_store = state_store
@@ -786,7 +786,7 @@ class GwmCloudClient:
             attempted = replace(observed, gtsp_renewal_attempted=True)
 
             async def claim() -> None:
-                claimed = await store.async_save_china_gtsp_auth_state(credentials, attempted, observed)
+                claimed = await store.async_save_china_auth_state_if_current(credentials, attempted, observed)
                 if claimed and self._bootstrap is bootstrap:
                     self._bootstrap = replace(bootstrap, state=attempted)
                     self._china_gtsp_expected_state = attempted
@@ -1350,7 +1350,7 @@ class GwmCloudClient:
 
         try:
             async with self._session_renewal_lock:
-                if self._china_gtsp_superseded:
+                if self._china_gtsp_session_retired:
                     raise GwmNetworkError(operation="request")
                 await self._async_flush_pending_auth_state()
                 if self.region == REGION_RUSSIA and self._credentials is not None and self._current_auth_state() is None:
@@ -1398,6 +1398,17 @@ class GwmCloudClient:
                         risk_control_required = self.region == REGION_CHINA and renewal_error.api_code == "1013"
                         if not self._is_session_expired(renewal_error) and not risk_control_required:
                             raise
+                        if (
+                            (expected := self._china_gtsp_expected_state) is not None
+                            and isinstance(self._state_store, GwmCloudStateStore)
+                        ):
+                            try:
+                                retired = await self._state_store.async_clear_china_auth_state_if_current(self._entry_data, expected)
+                            except Exception:
+                                raise GwmNetworkError(operation=renewal_error.operation) from None
+                            self._retire_china_gtsp_runtime()
+                            if not retired:
+                                raise GwmNetworkError(operation=renewal_error.operation) from None
                         raise GwmAuthenticationError(
                             operation=renewal_error.operation, api_code=renewal_error.api_code,
                         ) from None
@@ -1682,6 +1693,14 @@ class GwmCloudClient:
         self._pending_auth_state = state
         await self._async_flush_pending_auth_state()
 
+    def _retire_china_gtsp_runtime(self) -> None:
+        """Release the outgoing session and prevent a later clear of its replacement."""
+        self._bootstrap = None
+        self._pending_auth_state = None
+        self._china_partial_state = None
+        self._china_gtsp_expected_state = None
+        self._china_gtsp_session_retired = True
+
     async def _async_flush_pending_auth_state(self) -> None:
         """Save pending tokens, shielding publication where renewal can rotate them."""
         state = self._pending_auth_state
@@ -1713,12 +1732,8 @@ class GwmCloudClient:
                 self._china_gtsp_expected_state is not None and type(state) is ChinaAuthState
                 and isinstance(state_store, GwmCloudStateStore)
             ):
-                if not await state_store.async_save_china_gtsp_auth_state(credentials, state, self._china_gtsp_expected_state):
-                    self._bootstrap = None
-                    self._pending_auth_state = None
-                    self._china_partial_state = None
-                    self._china_gtsp_expected_state = None
-                    self._china_gtsp_superseded = True
+                if not await state_store.async_save_china_auth_state_if_current(credentials, state, self._china_gtsp_expected_state):
+                    self._retire_china_gtsp_runtime()
                     raise GwmNetworkError(operation="refresh_token")
                 self._china_gtsp_expected_state = None if state.complete else state
             else:
@@ -1792,9 +1807,8 @@ class GwmCloudClient:
     async def async_authentication_rejected(self) -> None:
         """Retire a rejected durable revision without logging its contents."""
 
-        if self._china_gtsp_superseded or (self.region == REGION_BR and self._br_session_superseded):
-            # Coordinator retries may request reauthentication, but this runtime no
-            # longer owns the replacement sign-in or verification challenge on disk.
+        if self._china_gtsp_session_retired or (self.region == REGION_BR and self._br_session_superseded):
+            # A retired runtime has relinquished ownership of the saved authentication state.
             return
         self._bootstrap = None
         self._china_partial_state = None

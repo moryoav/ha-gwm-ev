@@ -21,7 +21,7 @@ from homeassistant.exceptions import (
 from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 
-from .cloud_auth import GwmCloudAuthenticator
+from .cloud_auth import CloudAuthState, GwmCloudAuthenticator
 from .cloud_commands import GwmCommandApi
 from .cloud_runtime import (
     GwmCloudBootstrap,
@@ -69,6 +69,7 @@ from .errors import cloud_authentication_message
 from .gwm_client import (
     AnzAuthenticated,
     ChinaAuthenticated,
+    ChinaAuthState,
     ChinaInitializationRequired,
     EuAuthenticated,
     GwmAuthenticationError,
@@ -459,6 +460,26 @@ async def _async_load_cloud_bootstrap_once(
         # An explicit flow must finish this challenge with the same device and cooldown.
         # Startup cannot resume it, and must not retire it as a rejected session.
         raise ConfigEntryAuthFailed("GWM Brazil email verification must be completed")
+    if type(auth_state) is ChinaAuthState and not auth_state.has_g_app and auth_state.verification_requested_at is not None:
+        raise ConfigEntryAuthFailed("GWM China SMS verification must be completed")
+
+    china_partial = (
+        auth_state if type(auth_state) is ChinaAuthState and auth_state.has_g_app and not auth_state.complete else None
+    )
+
+    async def save_setup_auth_state(state: CloudAuthState) -> None:
+        if china_partial is not None and type(state) is ChinaAuthState:
+            if not await state_store.async_save_china_auth_state_if_current(credentials, state, china_partial):
+                raise ConfigEntryNotReady("GWM China authentication changed during setup")
+        else:
+            await state_store.async_save_auth_state(credentials, state)
+
+    async def retire_setup_auth_state() -> None:
+        if china_partial is not None:
+            if not await state_store.async_clear_china_auth_state_if_current(dict(entry.data), china_partial):
+                raise ConfigEntryNotReady("GWM China authentication changed during setup")
+        else:
+            await state_store.async_clear_auth_state(dict(entry.data))
 
     async def save_apac_session(result: ApacRestored) -> None:
         """Persist a token rotation before any later restoration read can fail."""
@@ -488,7 +509,7 @@ async def _async_load_cloud_bootstrap_once(
             **({"russia_state_updated": save_russia_state} if credentials.russia_certificate_enrollment else {}),
         )
         if isinstance(result, ChinaInitializationRequired):
-            await state_store.async_save_auth_state(credentials, result.state)
+            await save_setup_auth_state(result.state)
             raise ConfigEntryNotReady(
                 "GWM China downstream services require another initialization attempt"
             )
@@ -503,17 +524,17 @@ async def _async_load_cloud_bootstrap_once(
                 BrAuthenticated,
             ),
         ):
-            await state_store.async_clear_auth_state(dict(entry.data))
+            await retire_setup_auth_state()
             raise ConfigEntryAuthFailed(
                 "GWM cloud authentication requires user confirmation"
             )
         bootstrap = GwmCloudBootstrap.from_authentication(credentials, result)
-        await state_store.async_save_auth_state(credentials, result.state)
+        await save_setup_auth_state(result.state)
         return bootstrap
     except ConfigEntryAuthFailed:
         raise
     except GwmAuthenticationError as err:
-        await state_store.async_clear_auth_state(dict(entry.data))
+        await retire_setup_auth_state()
         raise ConfigEntryAuthFailed(
             cloud_authentication_message(credentials.region, err)
         ) from err
@@ -533,7 +554,7 @@ async def _async_load_cloud_bootstrap_once(
             f"GWM cloud {err.category} during {err.operation}{status}"
         ) from err
     except (TypeError, ValueError) as err:
-        await state_store.async_clear_auth_state(dict(entry.data))
+        await retire_setup_auth_state()
         raise ConfigEntryAuthFailed(
             "GWM cloud authentication state is invalid"
         ) from err

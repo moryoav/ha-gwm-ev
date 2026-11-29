@@ -326,17 +326,17 @@ async def test_gtsp_renewal_attempt_is_private_and_can_be_claimed_once_across_re
     await first.async_save_auth_state(credentials, stored)
     attempted = replace(stored, gtsp_renewal_attempted=True)
 
-    assert await first.async_save_china_gtsp_auth_state(credentials, attempted, stored)
+    assert await first.async_save_china_auth_state_if_current(credentials, attempted, stored)
     await first.async_save_auth_state(credentials, stored)
 
     restarted = cloud_state_store(HomeAssistant(str(tmp_path)), unique_id)
     restored = await restarted.async_load_auth_state(cloud_entry_data(credentials))
     assert isinstance(restored, ChinaAuthState)
     assert restored.gtsp_renewal_attempted
-    assert not await restarted.async_save_china_gtsp_auth_state(credentials, attempted, stored)
+    assert not await restarted.async_save_china_auth_state_if_current(credentials, attempted, stored)
     replacement = replace(stored, g_token="replacement-access", g_refresh_token="replacement-refresh")
     await restarted.async_save_auth_state(credentials, replacement)
-    assert not await restarted.async_save_china_gtsp_auth_state(credentials, attempted, stored)
+    assert not await restarted.async_save_china_auth_state_if_current(credentials, attempted, stored)
     assert await restarted.async_load_auth_state(cloud_entry_data(credentials)) == replacement
 
 

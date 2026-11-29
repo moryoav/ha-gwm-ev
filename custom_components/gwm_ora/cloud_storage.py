@@ -320,10 +320,10 @@ class GwmCloudStateStore:
             raise ValueError("auth_state_invalid")
         return await self._async_save_auth_state(credentials, auth_state, expected_runtime_state=expected)
 
-    async def async_save_china_gtsp_auth_state(
+    async def async_save_china_auth_state_if_current(
         self, credentials: GwmCloudCredentials, auth_state: ChinaAuthState, expected: ChinaAuthState,
     ) -> bool:
-        """Claim a GTSP renewal attempt or save its replacement while the entry still owns the session."""
+        """Publish China credentials while the caller still owns the durable session."""
         if credentials.region != REGION_CHINA or type(expected) is not ChinaAuthState:
             raise ValueError("auth_state_invalid")
         return await self._async_save_auth_state(credentials, auth_state, expected_runtime_state=expected)
@@ -338,25 +338,33 @@ class GwmCloudStateStore:
         else:
             await self._async_clear_auth_state(entry_data)
 
-    async def _async_clear_auth_state(self, entry_data: dict[str, object]) -> None:
+    async def async_clear_china_auth_state_if_current(
+        self, entry_data: dict[str, object], expected: ChinaAuthState,
+    ) -> bool:
+        """Retire a rejected China session while the durable record still matches it."""
+        return await _finish_on_cancellation(self._async_clear_auth_state(entry_data, expected=expected))
+
+    async def _async_clear_auth_state(
+        self, entry_data: dict[str, object], *, expected: ChinaAuthState | None = None,
+    ) -> bool:
         """Publish authentication retirement while retaining same-account records."""
 
         credentials = _credentials_from_entry(entry_data)
         async with self._lock:
             await self._async_ensure_loaded()
-            commands = self._record.commands if self._record_matches(credentials) and self._record is not None else ()
-            charging_plans = (
-                self._record.charging_plans if self._record_matches(credentials) and self._record is not None else ()
-            )
+            current = self._record if self._record_matches(credentials) else None
+            if expected is not None and (current is None or current.auth_state != expected):
+                return False
             await self._async_save(
                 _record_for_credentials(
                     credentials,
                     auth_state=None,
-                    commands=commands,
-                    charging_plans=charging_plans,
+                    commands=current.commands if current is not None else (),
+                    charging_plans=current.charging_plans if current is not None else (),
                 )
             )
         _log_auth_state("clear", "cleared")
+        return True
 
     async def async_get_command_journal(
         self,

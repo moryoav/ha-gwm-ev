@@ -650,18 +650,22 @@ async def test_only_successful_scheduled_gtsp_poll_claims_renewal_and_keeps_reje
 @pytest.mark.asyncio
 @pytest.mark.parametrize("outcome", [
     "auto-ai-404", "unload-cancellation", "poll-retry-401", "startup-retry-401",
-    "poll-persistent-401", "startup-persistent-401",
+    "poll-persistent-401", "startup-persistent-401", "poll-stale-401", "startup-stale-401",
+    "startup-stale-retry-401",
 ])
 async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resumed_after_restart(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, outcome: str,
 ) -> None:
-    entry, _, bootstrap = _china_entry_and_bootstrap()
+    entry, credentials, bootstrap = _china_entry_and_bootstrap()
     token = fake_jwt(int((CLOCK + timedelta(hours=24)).timestamp()))
     state = replace(bootstrap.state, sso_token="synthetic-sso", pt_token="synthetic-pt-token",
                     g_token=token, bean_tech_access_token=token)
     discovery = {"code": "000000", "data": {"acquireVehiclesList": [{"vin": GTSP_VIN, "belongPlatform": "gtsp"}]}}
     responses = FIXTURE["responses"]
     initializing = asyncio.Event()
+    delivering_rejection = asyncio.Event()
+    release_rejection = asyncio.Event()
+    pause_auto_ai = False
     cancel_on_unload = outcome == "unload-cancellation"
     status = 401 if outcome.endswith("-401") else 404
 
@@ -669,7 +673,22 @@ async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resume
         async def execute(self, request, **kwargs):
             if request.operation == "initialize_auto_ai":
                 initializing.set()
+                if pause_auto_ai:
+                    response = await super().execute(request, **kwargs)
+                    delivering_rejection.set()
+                    await release_rejection.wait()
+                    return response
             return await super().execute(request, **kwargs)
+
+    challenge = replace(
+        ChinaAuthState.for_credentials(credentials.client_credentials()), verification_requested_at=CLOCK,
+    )
+
+    async def save_new_sms_challenge(owner: HomeAssistant) -> None:
+        async with asyncio.timeout(10):
+            await delivering_rejection.wait()
+            await cloud_state_store(owner, entry.unique_id or "").async_save_auth_state(credentials, challenge)
+            release_rejection.set()
 
     transport = TrackingTransport(
         acquire_vehicles=[discovery] * 2,
@@ -703,11 +722,19 @@ async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resume
                 await entry.runtime_data.cloud.async_get_vehicle_data()
             assert type(rejected.value) is error
             assert rejected.value.operation == "initialize_auto_ai"
+    if outcome == "poll-stale-401":
+        pause_auto_ai = True
+        transport.plans["initialize_bean_tech"].append(responses["bean_tech"])
+        transport.plans["initialize_auto_ai"].append(_response({}, status=401))
+        poll = asyncio.create_task(entry.runtime_data.cloud.async_get_vehicle_data())
+        await save_new_sms_challenge(hass)
+        with pytest.raises(GwmNetworkError):
+            await poll
     assert await async_unload_entry(hass, entry)
     assert transport.close_calls == 1
 
     restarted_hass = HomeAssistant(str(tmp_path))
-    if outcome.startswith("startup-"):
+    if outcome.startswith("startup-") and outcome != "startup-stale-retry-401":
         errors = (
             (ConfigEntryNotReady, ConfigEntryAuthFailed) if outcome == "startup-persistent-401" else (ConfigEntryNotReady,)
         )
@@ -718,7 +745,25 @@ async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resume
             with pytest.raises(error):
                 await _async_setup_gtsp_test_entry(monkeypatch, restarted_hass, restarted_entry, rejected_transport)
             restarted_hass = HomeAssistant(str(tmp_path))
+    if outcome.startswith("startup-stale-"):
+        pause_auto_ai = True
+        rejected_transport = TrackingTransport(
+            initialize_bean_tech=[responses["bean_tech"]], initialize_auto_ai=[_response({}, status=401)],
+        )
+        setup = asyncio.create_task(
+            _async_setup_gtsp_test_entry(monkeypatch, restarted_hass, restarted_entry, rejected_transport),
+        )
+        await save_new_sms_challenge(restarted_hass)
+        with pytest.raises(ConfigEntryNotReady):
+            await setup
+        with pytest.raises(ConfigEntryAuthFailed, match="SMS verification must be completed"):
+            await _async_setup_gtsp_test_entry(
+                monkeypatch, HomeAssistant(str(tmp_path)), restarted_entry, _FakeTransport(),
+            )
     latest_store = cloud_state_store(HomeAssistant(str(tmp_path)), restarted_entry.unique_id or "")
+    if "-stale-" in outcome:
+        assert await latest_store.async_load_auth_state(dict(entry.data)) == challenge
+        return
     if outcome.endswith("persistent-401"):
         assert await latest_store.async_load_auth_state(dict(entry.data)) is None
         return
