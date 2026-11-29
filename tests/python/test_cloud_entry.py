@@ -2,17 +2,24 @@
 
 from __future__ import annotations
 
+import asyncio
 import ssl
 from dataclasses import replace
+from datetime import timedelta
 from types import MappingProxyType, SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
+from support.br import fake_jwt
+from support.china import BEAN_FIXTURE, BEAN_VIN, CLOCK, FIXTURE, _FakeTransport, _response, _Wait
+from support.gtsp import VIN as GTSP_VIN
+from support.gtsp import payload as gtsp_payload
 
 pytest.importorskip("homeassistant")
 
 from homeassistant.components.diagnostics import REDACTED
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 
@@ -566,6 +573,132 @@ async def test_china_restart_preserves_rotated_partial_initialization_state(
         entry.unique_id or "",
     ).async_load_auth_state(dict(entry.data))
     assert restored == partial
+
+
+async def _async_setup_gtsp_test_entry(
+    monkeypatch: pytest.MonkeyPatch, hass: HomeAssistant, entry: ConfigEntry, transport: _FakeTransport,
+    bootstrap: GwmCloudBootstrap | None = None,
+) -> None:
+    monkeypatch.setattr(
+        "custom_components.gwm_ora.gwm_client.china_client.ChinaAiohttpTransport.create_owned", lambda **_: transport,
+    )
+    hass.config_entries = SimpleNamespace(
+        async_forward_entry_setups=AsyncMock(), async_unload_platforms=AsyncMock(return_value=True),
+    )
+    if bootstrap is not None:
+        stage_cloud_bootstrap(hass, entry.unique_id or "", bootstrap)
+    object.__setattr__(entry, "state", ConfigEntryState.SETUP_IN_PROGRESS)
+    assert await async_setup_entry(hass, entry)
+    object.__setattr__(entry, "state", ConfigEntryState.LOADED)
+    monkeypatch.setattr(entry.runtime_data.cloud, "_clock", lambda: CLOCK)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("account_hours", "vehicle_hours", "due"), [(48, 120, True), (120, 48, True), (49, 50, False), (0, 48, False)],
+)
+async def test_only_successful_scheduled_gtsp_poll_claims_renewal_and_keeps_rejected_session(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, account_hours: int, vehicle_hours: int, due: bool,
+) -> None:
+    entry, _, bootstrap = _china_entry_and_bootstrap()
+    state = replace(
+        bootstrap.state,
+        pt_token="synthetic-pt-token",
+        g_token=fake_jwt(int((CLOCK + timedelta(hours=account_hours)).timestamp())),
+        bean_tech_access_token=fake_jwt(int((CLOCK + timedelta(hours=vehicle_hours)).timestamp())),
+    )
+    discovery = {"code": "000000", "data": {"acquireVehiclesList": [
+        {"vin": GTSP_VIN, "belongPlatform": "gtsp"}, {"vin": BEAN_VIN, "belongPlatform": "beantech"},
+    ]}}
+    statuses = [gtsp_payload(), {"code": "000000", "data": BEAN_FIXTURE["response"]}]
+    transport = _FakeTransport(
+        acquire_vehicles=[discovery] * 6,
+        get_last_status=statuses * 2 + [_response({}, status=503)] + statuses * 3,
+        refresh_token=[{"code": "2000003"}],
+    )
+    hass = HomeAssistant(str(tmp_path))
+    await _async_setup_gtsp_test_entry(monkeypatch, hass, entry, transport, replace(bootstrap, state=state))
+    coordinator = entry.runtime_data.coordinator
+
+    await coordinator.async_refresh()
+    assert all(request.operation != "refresh_token" for request in transport.calls)
+    await coordinator._handle_refresh_interval()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert not coordinator.last_update_success
+    assert all(request.operation != "refresh_token" for request in transport.calls)
+    await coordinator._handle_refresh_interval()
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator.last_update_success
+    assert {data["platform"] for data in coordinator.vehicles} == {"beantech", "gtsp"}
+    if due:
+        assert [request.operation for request in transport.calls][-4:] == [
+            "acquire_vehicles", "get_last_status", "get_last_status", "refresh_token",
+        ]
+
+    await asyncio.gather(coordinator._handle_refresh_interval(), coordinator._handle_refresh_interval())
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert coordinator.last_update_success
+    assert sum(request.operation == "refresh_token" for request in transport.calls) == int(due)
+    stored = await cloud_state_store(hass, entry.unique_id or "").async_load_auth_state(dict(entry.data))
+    assert isinstance(stored, ChinaAuthState)
+    assert stored.g_token == state.g_token and stored.gtsp_renewal_attempted is due
+    assert await async_unload_entry(hass, entry)
+    assert transport.close_calls == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_on_unload", [False, True], ids=["auto-ai-404", "unload-cancellation"])
+async def test_scheduled_gtsp_rotation_is_saved_before_initialization_and_resumed_after_restart(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, cancel_on_unload: bool,
+) -> None:
+    entry, _, bootstrap = _china_entry_and_bootstrap()
+    token = fake_jwt(int((CLOCK + timedelta(hours=24)).timestamp()))
+    state = replace(bootstrap.state, sso_token="synthetic-sso", pt_token="synthetic-pt-token",
+                    g_token=token, bean_tech_access_token=token)
+    discovery = {"code": "000000", "data": {"acquireVehiclesList": [{"vin": GTSP_VIN, "belongPlatform": "gtsp"}]}}
+    responses = FIXTURE["responses"]
+    initializing = asyncio.Event()
+
+    class TrackingTransport(_FakeTransport):
+        async def execute(self, request, **kwargs):
+            if request.operation == "initialize_auto_ai":
+                initializing.set()
+            return await super().execute(request, **kwargs)
+
+    transport = TrackingTransport(
+        acquire_vehicles=[discovery] * 2,
+        get_last_status=[gtsp_payload()] * 2,
+        refresh_token=[{"code": "000000", "data": {"token": "rotated-access", "refreshToken": "rotated-refresh"}}],
+        initialize_bean_tech=[responses["bean_tech"]],
+        initialize_auto_ai=[_Wait() if cancel_on_unload else _response({}, status=404)],
+    )
+    hass = HomeAssistant(str(tmp_path))
+    await _async_setup_gtsp_test_entry(monkeypatch, hass, entry, transport, replace(bootstrap, state=state))
+    coordinator = entry.runtime_data.coordinator
+    await coordinator._handle_refresh_interval()
+    async with asyncio.timeout(10):
+        await initializing.wait()
+    assert coordinator.last_update_success
+    assert coordinator.vehicles[0]["platform"] == "gtsp"
+    restarted_hass = HomeAssistant(str(tmp_path))
+    restarted_entry, _, _ = _china_entry_and_bootstrap()
+    saved = await cloud_state_store(restarted_hass, restarted_entry.unique_id or "").async_load_auth_state(dict(entry.data))
+    assert isinstance(saved, ChinaAuthState)
+    assert (saved.g_token, saved.g_refresh_token) == ("rotated-access", "rotated-refresh")
+    assert saved.has_g_app and not saved.complete
+    if not cancel_on_unload:
+        await hass.async_block_till_done(wait_background_tasks=True)
+    assert await async_unload_entry(hass, entry)
+    assert transport.close_calls == 1
+
+    restarted_transport = _FakeTransport(
+        initialize_bean_tech=[responses["bean_tech"]], initialize_auto_ai=[responses["auto_ai"]],
+        acquire_vehicles=[discovery] * 2, get_last_status=[gtsp_payload()],
+    )
+    await _async_setup_gtsp_test_entry(monkeypatch, restarted_hass, restarted_entry, restarted_transport)
+    assert restarted_entry.runtime_data.coordinator.vehicles[0]["platform"] == "gtsp"
+    assert not {"refresh_token", "login"} & {request.operation for request in restarted_transport.calls}
+    assert await async_unload_entry(restarted_hass, restarted_entry)
 
 
 @pytest.mark.asyncio

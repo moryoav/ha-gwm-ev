@@ -228,6 +228,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: GwmConfigEntry) -> bool
         """Drain entry-owned work before disposing of the cloud transport."""
         if cloud.region == REGION_APAC:
             await entry.runtime_data.api.async_shutdown_apac_commands()
+        if cloud.region == REGION_CHINA:
+            await entry.runtime_data.coordinator.async_shutdown()
         await entry.runtime_data.coordinator.async_cancel_command_tasks()
         brazil = REGION_BR in (cloud.region, entry.data.get(CONF_REGION))
         if cloud.region == REGION_BR:
@@ -236,10 +238,9 @@ async def async_unload_entry(hass: HomeAssistant, entry: GwmConfigEntry) -> bool
         if (
             (bootstrap := cloud.reusable_bootstrap) is not None
             and entry.unique_id is not None
-            # A Brazil sign-in, reauth or reconfigure stages its own handoff before the
-            # reload; never replace it, and never hand a session across a region change.
+            # A sign-in can stage a replacement before the outgoing entry finishes renewal.
             and not (
-                brazil
+                (brazil or cloud.region == REGION_CHINA)
                 and (
                     cloud_bootstrap_staged(hass, entry.unique_id)
                     or cloud.region != entry.data.get(CONF_REGION)
@@ -252,7 +253,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: GwmConfigEntry) -> bool
 
     if cloud.region == REGION_APAC:
         await async_finish_apac_state_save(finish_unload())
-    elif cloud.region == REGION_BR:
+    elif cloud.region in {REGION_BR, REGION_CHINA}:
         await async_finish_cloud_state_save(finish_unload())
     else:
         await finish_unload()

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import json
 import math
 import re
 import ssl
@@ -37,6 +39,20 @@ _FORBIDDEN_HEADERS = frozenset(
         "x-method-override",
     }
 )
+
+
+def jwt_expiry(token: str) -> float | None:
+    """Read the unverified JWT expiry for scheduling only."""
+    try:
+        payload = token.split(".")[1]
+        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        exp = data.get("exp") if isinstance(data, dict) else None
+        if not isinstance(exp, int | float) or isinstance(exp, bool):
+            return None
+        expiry = float(exp)
+        return expiry if math.isfinite(expiry) else None
+    except (IndexError, ValueError, TypeError, UnicodeError, OverflowError, RecursionError):
+        return None
 
 
 @dataclass(frozen=True, slots=True)
