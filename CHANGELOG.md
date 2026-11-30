@@ -8,6 +8,10 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ## [Unreleased]
 
+### Brazil
+
+- **Fixed** the Brazil request User-Agent to match My GWM Brasil 1.4.3, addressing reported CloudWAF HTTP 418 sign-in blocks ([#79](https://github.com/moryoav/ha-gwm-ev/issues/79)).
+
 ### Mainland China
 
 - **Added** one background GTSP session renewal attempt per account credential generation after a successful scheduled poll when both access-token expiries are available and the earlier one is within 48 hours ([#82](https://github.com/moryoav/ha-gwm-ev/issues/82)).
