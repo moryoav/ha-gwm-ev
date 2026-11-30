@@ -8,6 +8,8 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-11-30
+
 ### Brazil
 
 - **Fixed** the Brazil request User-Agent to match My GWM Brasil 1.4.3, addressing reported CloudWAF HTTP 418 sign-in blocks ([#79](https://github.com/moryoav/ha-gwm-ev/issues/79)).
