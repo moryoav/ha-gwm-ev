@@ -41,7 +41,7 @@ from .signing import BRAZIL_GWM_AUTH, sign_request
 _TOKEN_CHARS = re.compile(r"[\x21-\x7e]{1,16384}\Z")
 # Both fixed phrases come from the vehicle gateway's HTML 400 when mTLS fails.
 _TLS_MARKERS = (b"No required SSL certificate", b"The SSL certificate error")
-_USER_AGENT = "okhttp/4.9.3"
+_USER_AGENT = "Dart/3.3 (dart:io)"
 
 
 class GwmBrCredentialError(GwmAuthenticationError):

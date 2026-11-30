@@ -88,7 +88,7 @@ def test_every_brazil_operation_signs_the_wire_body_and_canonical_query(context,
     assert headers["gwm-auth-timestamp"] == "1795086000000"
     assert headers["gwm-auth-nonce"] == "0123456789abcdef"
     assert not any(name.startswith("bt-auth-") for name in headers)
-    assert headers["user-agent"] == "okhttp/4.9.3"
+    assert headers["user-agent"] == "Dart/3.3 (dart:io)"
     assert headers["deviceId"] == headers["iccid"] == DEVICE
     if not auth_operation:
         assert headers["gwId"] == "synthetic-gw-id"
