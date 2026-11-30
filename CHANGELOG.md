@@ -8,6 +8,10 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ## [Unreleased]
 
+### Mainland China
+
+- **Added** one background GTSP session renewal attempt per account credential generation after a successful scheduled poll when both access-token expiries are available and the earlier one is within 48 hours ([#82](https://github.com/moryoav/ha-gwm-ev/issues/82)).
+
 ## [0.20.1] - 2026-11-26
 
 ### Brazil

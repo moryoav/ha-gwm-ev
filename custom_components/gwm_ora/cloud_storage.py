@@ -10,7 +10,7 @@ import re
 import secrets
 from collections.abc import Coroutine
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
@@ -46,6 +46,7 @@ from .gwm_client import (
     EuIssuedIdentity,
     RussiaAuthState,
 )
+from .gwm_client._protocol import _finish_on_cancellation
 from .gwm_client.apac_state import ApacAuthState, decode_apac_state, encode_apac_state
 from .gwm_client.br_state import BrAuthState, decode_br_state, encode_br_state
 from .gwm_client.russia_identity import RussiaIssuedIdentity
@@ -267,7 +268,7 @@ class GwmCloudStateStore:
 
     async def _async_save_auth_state(
         self, credentials: GwmCloudCredentials, auth_state: CloudAuthState,
-        *, expected_br_state: BrAuthState | None = None,
+        *, expected_runtime_state: BrAuthState | ChinaAuthState | None = None,
     ) -> bool:
         """Validate and publish authentication state under the account lock."""
 
@@ -282,20 +283,21 @@ class GwmCloudStateStore:
         try:
             async with self._lock:
                 await self._async_ensure_loaded()
-                if expected_br_state is not None and (
-                    not self._record_matches(credentials) or self._record is None
-                    or self._record.auth_state not in (expected_br_state, auth_state)
-                ):
+                current = self._record if self._record_matches(credentials) else None
+                saved = current.auth_state if current is not None else None
+                if expected_runtime_state is not None and saved not in (expected_runtime_state, auth_state):
                     return False
-                commands = self._record.commands if self._record_matches(credentials) and self._record is not None else ()
-                charging_plans = (
-                    self._record.charging_plans if self._record_matches(credentials) and self._record is not None else ()
-                )
+                if (
+                    type(saved) is ChinaAuthState and saved.gtsp_renewal_attempted
+                    and type(auth_state) is ChinaAuthState and not auth_state.gtsp_renewal_attempted
+                    and (saved.g_token, saved.g_refresh_token) == (auth_state.g_token, auth_state.g_refresh_token)
+                ):
+                    auth_state = replace(auth_state, gtsp_renewal_attempted=True)
                 record = _record_for_credentials(
                     credentials,
                     auth_state=auth_state,
-                    commands=commands,
-                    charging_plans=charging_plans,
+                    commands=current.commands if current is not None else (),
+                    charging_plans=current.charging_plans if current is not None else (),
                 )
                 await self._async_save(record)
             _log_auth_state("save", "completed", auth_state)
@@ -310,7 +312,36 @@ class GwmCloudStateStore:
         """Publish a runtime renewal only while it still owns the durable session."""
         if credentials.region != REGION_BR or type(expected) is not BrAuthState:
             raise ValueError("auth_state_invalid")
-        return await self._async_save_auth_state(credentials, auth_state, expected_br_state=expected)
+        return await self._async_save_auth_state(credentials, auth_state, expected_runtime_state=expected)
+
+    async def async_save_china_auth_state_if_current(
+        self, credentials: GwmCloudCredentials, auth_state: ChinaAuthState, expected: ChinaAuthState,
+    ) -> bool:
+        """Publish China credentials while the caller still owns the durable session."""
+        if credentials.region != REGION_CHINA or type(expected) is not ChinaAuthState:
+            raise ValueError("auth_state_invalid")
+        return await self._async_save_auth_state(credentials, auth_state, expected_runtime_state=expected)
+
+    async def async_claim_china_gtsp_renewal(
+        self, credentials: GwmCloudCredentials, expected: ChinaAuthState,
+    ) -> tuple[ChinaAuthState | None, bool]:
+        """Return the saved session and whether this call recorded its renewal attempt."""
+        if credentials.region != REGION_CHINA or type(expected) is not ChinaAuthState or not expected.complete:
+            raise ValueError("auth_state_invalid")
+        _validate_credentials_for_store(self.unique_id, credentials)
+        async with self._lock:
+            await self._async_ensure_loaded()
+            record = self._record
+            if record is None or not self._record_matches(credentials):
+                return None, False
+            saved = record.auth_state
+            if type(saved) is not ChinaAuthState or saved != expected:
+                return None, False
+            if saved.gtsp_renewal_attempted:
+                return saved, False
+            attempted = replace(saved, gtsp_renewal_attempted=True)
+            await self._async_save(replace(record, auth_state=attempted))
+            return attempted, True
 
     async def async_clear_auth_state(
         self,
@@ -322,25 +353,33 @@ class GwmCloudStateStore:
         else:
             await self._async_clear_auth_state(entry_data)
 
-    async def _async_clear_auth_state(self, entry_data: dict[str, object]) -> None:
+    async def async_clear_china_auth_state_if_current(
+        self, entry_data: dict[str, object], expected: ChinaAuthState,
+    ) -> bool:
+        """Retire a rejected China session while the durable record still matches it."""
+        return await _finish_on_cancellation(self._async_clear_auth_state(entry_data, expected=expected))
+
+    async def _async_clear_auth_state(
+        self, entry_data: dict[str, object], *, expected: ChinaAuthState | None = None,
+    ) -> bool:
         """Publish authentication retirement while retaining same-account records."""
 
         credentials = _credentials_from_entry(entry_data)
         async with self._lock:
             await self._async_ensure_loaded()
-            commands = self._record.commands if self._record_matches(credentials) and self._record is not None else ()
-            charging_plans = (
-                self._record.charging_plans if self._record_matches(credentials) and self._record is not None else ()
-            )
+            current = self._record if self._record_matches(credentials) else None
+            if expected is not None and (current is None or current.auth_state != expected):
+                return False
             await self._async_save(
                 _record_for_credentials(
                     credentials,
                     auth_state=None,
-                    commands=commands,
-                    charging_plans=charging_plans,
+                    commands=current.commands if current is not None else (),
+                    charging_plans=current.charging_plans if current is not None else (),
                 )
             )
         _log_auth_state("clear", "cleared")
+        return True
 
     async def async_get_command_journal(
         self,
@@ -658,18 +697,7 @@ class GwmCloudStateStore:
 
 async def async_finish_cloud_state_save(save: Coroutine[Any, Any, object]) -> None:
     """Finish a private state publication before propagating caller cancellation."""
-    task = asyncio.create_task(save)
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            if task.cancelled():
-                raise
-            cancelled = True
-    task.result()
-    if cancelled:
-        raise asyncio.CancelledError
+    await _finish_on_cancellation(save)
 
 
 # Preserve the existing APAC import contract while sharing the same durability boundary.
@@ -964,6 +992,8 @@ def _encode_auth_state(state: CloudAuthState) -> dict[str, Any]:
             "auto_ai_token_id": state.auto_ai_token_id,
             "auto_ai_user_id": state.auto_ai_user_id,
             "auto_ai_gw_id": state.auto_ai_gw_id,
+            **({"gtsp_renewal_attempted": True} if state.gtsp_renewal_attempted else {}),
+            **({"gtsp_platform_retry_available": True} if state.gtsp_platform_retry_available else {}),
         }
     raise ValueError("auth_state_invalid")
 
@@ -1084,10 +1114,13 @@ def _decode_auth_state(region: str, data: object) -> CloudAuthState:
             "auto_ai_user_id",
             "auto_ai_gw_id",
         }
-        _require_keys(data, {*common, "kind", *names})
+        optional = {"gtsp_renewal_attempted", "gtsp_platform_retry_available"}
+        _require_keys(data, {*common, "kind", *names} | (optional & data.keys()))
         return ChinaAuthState(
             **common,
             **{name: _optional_text(data[name], 16 * 1024) for name in names},
+            gtsp_renewal_attempted=data.get("gtsp_renewal_attempted", False),
+            gtsp_platform_retry_available=data.get("gtsp_platform_retry_available", False),
         )
     raise ValueError("auth_state_invalid")
 

@@ -9,7 +9,8 @@ import ssl
 from dataclasses import replace
 
 import pytest
-from support.china import CLOCK, _complete_state, _FakeTransport, _partial_state, _response
+from support.br import fake_jwt
+from support.china import CLOCK, _complete_state, _credentials, _FakeTransport, _partial_state, _response
 from support.gtsp import (
     IDENTIFIER,
     LOGGER,
@@ -94,6 +95,33 @@ async def test_request_contract_uses_shared_tokens_but_gtsp_headers_and_host():
     assert req.headers["terminal"] == "GW_APP_GWM"
     assert "beanId" not in req.headers and "bt-auth-sign" not in req.headers
     assert VIN not in repr(req)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("code", "error"), [("2000003", GwmApiError), ("550004", GwmAuthenticationError)])
+async def test_proactive_refresh_rejection_keeps_existing_gtsp_session_readable(code, error):
+    transport = _FakeTransport(refresh_token=[{"code": code}], get_last_status=[payload()])
+    client = await client_for(transport)
+
+    with pytest.raises(error):
+        await client.refresh_session(_credentials(), _complete_state(), proactive=True)
+
+    refreshed_status = await client.get_last_status(IDENTIFIER)
+    assert next(item.value for item in refreshed_status.items if item.code == "2013021") == "65"
+
+
+@pytest.mark.parametrize(("account", "vehicle", "expiry"), [
+    (fake_jwt(100), fake_jwt(200), 100),
+    (fake_jwt(200), fake_jwt(100), 100),
+    (None, fake_jwt(100), None),
+    (fake_jwt(100), "opaque-token", None),
+    (fake_jwt(True), fake_jwt(100), None),
+    (fake_jwt(100), fake_jwt("100"), None),
+    (fake_jwt(10**400), fake_jwt(100), None),
+])
+def test_gtsp_uses_only_both_access_token_expiries(account, vehicle, expiry):
+    state = _complete_state(g_token=account, bean_tech_access_token=vehicle) if account else _partial_state(g_token=None)
+    assert state.gtsp_access_expiry == expiry
 
 
 @pytest.mark.parametrize("changes", [

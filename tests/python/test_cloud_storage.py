@@ -317,6 +317,33 @@ async def test_regional_auth_state_survives_a_process_restart(
 
 
 @pytest.mark.asyncio
+async def test_gtsp_renewal_attempt_is_private_and_can_be_claimed_once_across_restart(tmp_path: Path) -> None:
+    credentials = _credentials("cn")
+    unique_id = cloud_unique_id(credentials)
+    stored = _state(credentials)
+    assert isinstance(stored, ChinaAuthState)
+    stored = replace(stored, bean_tech_access_token="synthetic-bean-access",
+                     auto_ai_token_id="synthetic-auto-token", auto_ai_user_id="synthetic-auto-user")
+    first = cloud_state_store(HomeAssistant(str(tmp_path)), unique_id)
+    await first.async_save_auth_state(credentials, stored)
+
+    attempted, claimed = await first.async_claim_china_gtsp_renewal(credentials, stored)
+    assert claimed and attempted is not None and attempted.gtsp_renewal_attempted
+    await first.async_save_auth_state(credentials, stored)
+
+    restarted = cloud_state_store(HomeAssistant(str(tmp_path)), unique_id)
+    restored = await restarted.async_load_auth_state(cloud_entry_data(credentials))
+    assert isinstance(restored, ChinaAuthState)
+    assert restored.gtsp_renewal_attempted
+    same, claimed = await restarted.async_claim_china_gtsp_renewal(credentials, stored)
+    assert not claimed and same is not None and same.gtsp_renewal_attempted
+    replacement = replace(stored, g_token="replacement-access", g_refresh_token="replacement-refresh")
+    await restarted.async_save_auth_state(credentials, replacement)
+    assert await restarted.async_claim_china_gtsp_renewal(credentials, stored) == (None, False)
+    assert await restarted.async_load_auth_state(cloud_entry_data(credentials)) == replacement
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "changed",
     [

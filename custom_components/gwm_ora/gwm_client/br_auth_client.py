@@ -13,15 +13,13 @@ explicitly allowed (standalone tool); the Home Assistant runtime never does it.
 from __future__ import annotations
 
 import asyncio
-import base64
-import json
-import math
 import ssl
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from ._protocol import _AsyncTransport, _Deadline
+from ._protocol import jwt_expiry as jwt_expiry
 from .br_identity import BrCredentials
 from .br_request import decode_br_envelope, prepare_br_request
 from .errors import GwmAuthenticationError, GwmDeadlineExceededError, GwmSchemaError
@@ -55,20 +53,6 @@ class BrTokens:
     def expired(self, now: float, margin: float = _EXPIRY_MARGIN_SECONDS) -> bool:
         """True when the JWT ``exp`` claim is (nearly) reached; unknown expiry counts as valid."""
         return self.expires_at is not None and now >= self.expires_at - margin
-
-
-def jwt_expiry(token: str) -> float | None:
-    """Read the ``exp`` claim without verifying the signature; None when absent."""
-    try:
-        payload = token.split(".")[1]
-        data = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-        exp = data.get("exp") if isinstance(data, dict) else None
-        if not isinstance(exp, int | float) or isinstance(exp, bool):
-            return None
-        expiry = float(exp)
-        return expiry if math.isfinite(expiry) else None
-    except (IndexError, ValueError, TypeError, UnicodeError, OverflowError):
-        return None
 
 
 class BrAuthClient:

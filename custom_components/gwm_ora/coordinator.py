@@ -7,10 +7,10 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
-from homeassistant.config_entries import ConfigEntry
+from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
@@ -51,6 +51,32 @@ class GwmDataUpdateCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._command_tasks: dict[str, asyncio.Task[None]] = {}
         self._command_statuses: dict[str, str] = {}
         self._charging_plan_active: dict[str, bool] = {}
+        self._gtsp_renewal_task: asyncio.Task[None] | None = None
+
+    async def _handle_refresh_interval(self, _now: datetime | None = None) -> None:
+        """Consider GTSP renewal after Home Assistant publishes a scheduled poll."""
+        entry = self.config_entry
+        observed = self.cloud_client.gtsp_renewal_state if entry is not None else None
+        previous = self.data
+        await super()._handle_refresh_interval(_now)
+        if (
+            entry is not None and entry.state is ConfigEntryState.LOADED and observed is not None
+            and not self._shutdown_requested and not self.hass.is_stopping
+            and self.last_update_success and self.data is not previous
+            and (self._gtsp_renewal_task is None or self._gtsp_renewal_task.done())
+            and self.cloud_client.gtsp_renewal_due(observed)
+        ):
+            self._gtsp_renewal_task = entry.async_create_background_task(
+                self.hass, self.cloud_client.async_proactively_renew_gtsp(observed),
+                name="GWM GTSP session renewal", eager_start=False,
+            )
+
+    async def async_shutdown(self) -> None:
+        """Stop scheduled polls and join any GTSP renewal before transport shutdown."""
+        await super().async_shutdown()
+        if (task := self._gtsp_renewal_task) is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def _async_update_data(self) -> dict[str, Any]:
         try:

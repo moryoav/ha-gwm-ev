@@ -23,7 +23,7 @@ from urllib.parse import quote
 
 from . import china_gtsp
 from ._dotnet_json import encode_dotnet_json
-from ._protocol import _Deadline
+from ._protocol import _Deadline, _finish_on_cancellation, jwt_expiry
 from .charging import ChargingPlanCommand, ChargingPlanInfo, ChargingPlanItem
 from .china_crypto import (
     AUTO_AI_CKEY,
@@ -250,6 +250,8 @@ class ChinaAuthState:
     auto_ai_user_id: str | None = field(default=None, repr=False)
     auto_ai_gw_id: str | None = field(default=None, repr=False)
     verification_requested_at: datetime | None = field(default=None, repr=False)
+    gtsp_renewal_attempted: bool = field(default=False, compare=False, repr=False)
+    gtsp_platform_retry_available: bool = field(default=False, repr=False)
 
     def __post_init__(self) -> None:
         if (
@@ -257,6 +259,9 @@ class ChinaAuthState:
             or _ACCOUNT_BINDING.fullmatch(self.account_binding) is None
             or not isinstance(self.device_id, str)
             or _DEVICE_ID.fullmatch(self.device_id) is None
+            or type(self.gtsp_renewal_attempted) is not bool
+            or type(self.gtsp_platform_retry_available) is not bool
+            or (self.gtsp_platform_retry_available and (not self.has_g_app or self.complete))
         ):
             raise ValueError("auth_state_invalid")
         token_values = (
@@ -322,6 +327,20 @@ class ChinaAuthState:
             and self.auto_ai_token_id is not None
             and self.auto_ai_user_id is not None
         )
+
+    @property
+    def gtsp_access_expiry(self) -> float | None:
+        """Read the earlier expiry of the G-App and GTSP access credentials."""
+        account = self.g_token
+        vehicle = self.bean_tech_access_token
+        if account is None or vehicle is None or not all(
+            re.fullmatch(r"[\w-]+\.[\w-]+\.[\w-]+", token, flags=re.ASCII) for token in (account, vehicle)
+        ):
+            return None
+        account_expiry, vehicle_expiry = jwt_expiry(account), jwt_expiry(vehicle)
+        if account_expiry is None or vehicle_expiry is None:
+            return None
+        return min(account_expiry, vehicle_expiry)
 
     def matches(self, credentials: ChinaCredentials) -> bool:
         return type(credentials) is ChinaCredentials and (
@@ -589,6 +608,7 @@ class ChinaClient:
         *,
         timeout: float | None = None,
         on_state: Callable[[ChinaAuthState], Awaitable[None]] | None = None,
+        proactive: bool = False,
     ) -> ChinaAuthenticated:
         """Publish G-App rotation before renewing platforms, without SMS login."""
         if (
@@ -596,18 +616,33 @@ class ChinaClient:
             or type(state) is not ChinaAuthState
             or not state.matches(credentials)
             or not state.has_g_app
+            or (proactive and not state.complete)
             or (on_state is not None and not callable(on_state))
         ):
             raise GwmConfigurationError(operation="refresh_token")
 
-        async def refresh(deadline: _Deadline) -> tuple[ChinaAuthenticated, tuple[ChinaVehicle, ...], int]:
-            if self._session is not None and self._session != state:
-                raise GwmConfigurationError(operation="refresh_token")
-            self._revoke_session()
-            revision = self._session_revision
-            refreshed = await self._refresh_g_app(credentials, state, deadline=deadline) if state.complete else state
+        async def refresh_account(deadline: _Deadline) -> ChinaAuthState:
+            # The shielded network phase has its own deadline when the caller is cancelled.
+            async with asyncio.timeout_at(deadline.expires_at):
+                refreshed = await self._refresh_g_app(credentials, state, deadline=deadline) if state.complete else state
+            if proactive:
+                refreshed = replace(refreshed, gtsp_platform_retry_available=True)
+                self._revoke_session()
             if on_state is not None:
                 await on_state(refreshed)
+            return refreshed
+
+        async def refresh(deadline: _Deadline) -> tuple[ChinaAuthenticated, tuple[ChinaVehicle, ...], int]:
+            if (proactive or self._session is not None) and self._session != state:
+                raise GwmConfigurationError(operation="refresh_token")
+            if proactive:
+                # Finish the rotation and its save before cancellation can reach platform initialization.
+                refreshed = await _finish_on_cancellation(refresh_account(deadline))
+                revision = self._session_revision
+            else:
+                self._revoke_session()
+                revision = self._session_revision
+                refreshed = await refresh_account(deadline)
             try:
                 async with asyncio.TaskGroup() as group:
                     bean_task = group.create_task(self._initialize_service(
@@ -638,6 +673,7 @@ class ChinaClient:
 
         result, _vehicles, _revision = await self._run_read(
             "refresh_token", timeout=timeout, action=refresh, commit=install,
+            revoke_on_auth_failure=not proactive,
         )
         return result
 
@@ -1129,6 +1165,7 @@ class ChinaClient:
         failures: list[str] = []
         risk_control = False
         authentication_error: GwmAuthenticationError | None = None
+        used_gtsp_retry = False
         try:
             async with asyncio.TaskGroup() as group:
                 bean_task = group.create_task(
@@ -1150,9 +1187,13 @@ class ChinaClient:
         except* _ChinaRiskControlError:
             risk_control = True
         except* GwmAuthenticationError as group_error:
-            authentication_error = next(
-                error for error in _flatten_client_errors(group_error) if isinstance(error, GwmAuthenticationError)
-            )
+            for error in _flatten_client_errors(group_error):
+                if isinstance(error, GwmAuthenticationError):
+                    if partial.gtsp_platform_retry_available and error.api_code is None:
+                        failures.append(_initialization_failure_label(error))
+                        used_gtsp_retry = True
+                    elif authentication_error is None:
+                        authentication_error = error
         except* GwmClientError as group_error:
             failures.extend(_initialization_failure_labels(group_error))
         except* Exception:
@@ -1163,7 +1204,7 @@ class ChinaClient:
             raise authentication_error
         if failures:
             return ChinaInitializationRequired(
-                state=partial,
+                state=replace(partial, gtsp_platform_retry_available=False) if used_gtsp_retry else partial,
                 failures=tuple(sorted(set(failures))),
             ), None
         bean_result = bean_task.result()
@@ -1254,6 +1295,7 @@ class ChinaClient:
         timeout: float | None,
         action: Callable[[_Deadline], Awaitable[T]],
         commit: Callable[[T], None] | None = None,
+        revoke_on_auth_failure: bool = True,
     ) -> T:
         if self._closed or self._closing:
             raise GwmClosedError(operation=operation)
@@ -1275,10 +1317,9 @@ class ChinaClient:
             raise
         except TimeoutError:
             raise GwmDeadlineExceededError(operation=operation) from None
-        except GwmAuthenticationError as error:
-            self._revoke_session()
-            raise _sanitized_error(error) from None
         except GwmClientError as error:
+            if revoke_on_auth_failure and isinstance(error, GwmAuthenticationError):
+                self._revoke_session()
             raise _sanitized_error(error) from None
         except Exception:
             raise GwmNetworkError(operation=operation) from None
@@ -3654,6 +3695,8 @@ def _parse_g_app_state(
         raise GwmSchemaError(operation=operation) from None
     if not result.has_g_app or result.sso_token is None or result.bean_id is None:
         raise GwmSchemaError(operation=operation)
+    if result.gtsp_renewal_attempted and (result.g_token, result.g_refresh_token) != (base.g_token, base.g_refresh_token):
+        return replace(result, gtsp_renewal_attempted=False)
     return result
 
 
@@ -3694,6 +3737,7 @@ def _apply_platform_results(
         auto_ai_token_id=auto_ai_token_id,
         auto_ai_user_id=auto_ai_user_id,
         auto_ai_gw_id=auto_ai_gw_id,
+        gtsp_platform_retry_available=False,
     )
     if not state.complete:
         raise GwmSchemaError(operation="login")
