@@ -167,6 +167,7 @@ def _gateway(
 
 
 _EU_HEADERS: Final = {
+    "User-Agent": "Dart/3.3 (dart:io)",
     "rs": "2",
     "terminal": "GW_APP_GWM",
     "brand": "6",

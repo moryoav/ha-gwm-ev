@@ -6,6 +6,7 @@
       "device_id_length": 16,
       "allowed_countries": null,
       "base_headers": {
+        "User-Agent": "Dart/3.3 (dart:io)",
         "rs": "2",
         "terminal": "GW_APP_GWM",
         "brand": "6",
@@ -46,6 +47,7 @@
         "access_token": "SYNTHETIC-TASK4-TOKEN",
         "normalized_device_id": "feedfacedeadbeef",
         "headers": {
+          "User-Agent": "Dart/3.3 (dart:io)",
           "rs": "2",
           "terminal": "GW_APP_GWM",
           "brand": "6",
