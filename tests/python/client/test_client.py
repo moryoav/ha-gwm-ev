@@ -293,6 +293,8 @@ async def test_versioned_read_fixture_matches_all_regions_and_operations() -> No
             assert parsed.path == operation_case["path"]
             assert parsed.query == operation_case["queries"][region_value]
             assert request.ssl_context is context
+            expected_user_agent = {Region.EU: "Dart/3.3 (dart:io)"}.get(region)
+            assert request.headers.get("User-Agent") == expected_user_agent
             assert request.headers["deviceId"] == region_case["normalized_device_id"]
             assert request.headers["iccid"] == region_case["normalized_device_id"]
             assert request.headers["accessToken"] == ACCESS_TOKEN

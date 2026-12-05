@@ -8,6 +8,12 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ## [Unreleased]
 
+## [0.21.1] - 2026-12-05
+
+### Europe
+
+- **Changed** EU requests to use the official Android app's `Dart/3.3 (dart:io)` User-Agent to test whether matching the app reduces intermittent HTTP 405 sign-in blocks ([#67](https://github.com/moryoav/ha-gwm-ev/issues/67)). The effect on affected accounts remains unconfirmed.
+
 ## [0.21.0] - 2026-11-30
 
 ### Brazil

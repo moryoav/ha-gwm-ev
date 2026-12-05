@@ -344,6 +344,7 @@ def test_all_eu_auth_requests_match_versioned_closed_wire_contract() -> None:
         assert parsed.hostname == expected["host"]
         assert parsed.path == expected["path"]
         assert parsed.query == ""
+        assert request.headers["User-Agent"] == "Dart/3.3 (dart:io)"
         assert ("accessToken" in request.headers) is expected["access_token_header"]
         assert request.headers["deviceId"] == request.headers["iccid"]
         assert request.headers["country"] == request.headers["regionCode"] == "IL"
