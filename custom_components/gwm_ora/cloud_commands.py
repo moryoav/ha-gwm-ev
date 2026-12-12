@@ -585,14 +585,20 @@ class GwmCommandApi:
                 )
         except GwmClientError:
             raise
-        if self._cloud.region == REGION_APAC:
-            matching = sum(
-                item.command_id is not None and item.command_id.casefold() == entry.cloud_command_id.casefold()
-                for item in results
-            )
-            missing = sum(item.command_id is None or not item.command_id for item in results)
+        if _LOGGER.isEnabledFor(logging.DEBUG) and (
+            self._cloud.region == REGION_APAC
+            or (self._cloud.region == Region.ANZ.value and entry.command_name == "A/C")
+        ):
+            expected_id = entry.cloud_command_id.casefold()
+            matching = missing = 0
+            for item in results:
+                if not item.command_id:
+                    missing += 1
+                elif item.command_id.casefold() == expected_id:
+                    matching += 1
             _LOGGER.debug(
-                "APAC command result candidates=%d matching_id=%d missing_id=%d different_id=%d",
+                "%s command result candidates=%d matching_id=%d missing_id=%d different_id=%d",
+                "APAC" if self._cloud.region == REGION_APAC else "ANZ",
                 len(results), matching, missing, len(results) - matching - missing,
             )
         region = None if self._cloud.region in {"cn", REGION_APAC} else Region(self._cloud.region)
