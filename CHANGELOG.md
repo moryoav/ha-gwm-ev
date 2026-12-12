@@ -10,7 +10,8 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ### Australia and New Zealand (ANZ)
 
-- **Added** debug counts showing whether A/C results match the requested command ID, without recording IDs or changing how results are selected ([#87](https://github.com/moryoav/ha-gwm-ev/issues/87)).
+- **Fixed** A/C status reporting so a reply with a different command ID cannot mark the current request as successful or failed.
+- **Added** debug counts showing whether A/C results match the requested command ID, without recording IDs ([#87](https://github.com/moryoav/ha-gwm-ev/issues/87)).
 
 ## [0.21.1] - 2026-12-05
 

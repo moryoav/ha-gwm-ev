@@ -366,13 +366,13 @@ async def test_acceptance_is_journaled_before_polling_and_reaches_terminal_resul
     ("replies", "counts", "state"),
     [
         ([("provider-command-1", "1014")], (1, 0, 0), "failed"),
-        ([("other", "1014")], (0, 0, 1), "failed"),
+        ([("other", "1014")], (0, 0, 1), "in_progress"),
         ([(None, "1014")], (0, 1, 0), "failed"),
         ([("", "1014")], (0, 1, 0), "failed"),
         ([("other", "1014"), ("PROVIDER-COMMAND-1", "0")], (1, 0, 1), "completed"),
         ([("other", "0"), ("provider-command-1", "1014")], (1, 0, 1), "failed"),
-        ([("other", "1014"), (None, "0")], (0, 1, 1), "failed"),
-        ([(None, "0"), ("other", "1014")], (0, 1, 1), "completed"),
+        ([("other", "1014"), (None, "0")], (0, 1, 1), "in_progress"),
+        ([(None, "0"), ("other", "1014")], (0, 1, 1), "in_progress"),
         ([], (0, 0, 0), "in_progress"),
     ],
 )
@@ -383,7 +383,7 @@ async def test_anz_ac_result_diagnostics(
     counts: tuple[int, int, int],
     state: str,
 ) -> None:
-    """Report only counts, preserving exact matches and the existing first-result fallback."""
+    """Report counts without allowing an unrelated ID to settle an A/C command."""
     cloud = _Cloud()
     cloud.poll_results = [
         tuple(RemoteCommandResultItem(key, "0x04", code, "private-message") for key, code in replies)
@@ -414,8 +414,49 @@ async def test_anz_result_counts_require_anz_debug_logging(
     accepted = await api.async_set_climate(_VIN, mode="off")
     with caplog.at_level(level, logger="custom_components.gwm_ora.cloud_commands"):
         result = await api.async_get_command(str(accepted["id"]))
-    assert result["state"] == "failed"
+    assert result["state"] == ("in_progress" if region == "aus" else "failed")
     assert "command result candidates=" not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stale", "current", "expected"),
+    [("1014", "0", "completed"), ("0", "1014", "failed")],
+)
+async def test_anz_ac_stop_waits_for_its_own_result(
+    tmp_path: Path, stale: str, current: str, expected: str,
+) -> None:
+    cloud = _Cloud()
+    cloud.poll_results = [
+        (RemoteCommandResultItem("previous", "0x04", stale),),
+        (RemoteCommandResultItem("provider-command-1", "0x04", current),),
+    ]
+    api, _, _ = await _api(tmp_path, cloud, _Clock(), region="aus")
+    accepted = await api.async_set_climate(_VIN, mode="off")
+    command_id = str(accepted["id"])
+
+    assert (await api.async_get_command(command_id))["state"] == "in_progress"
+    result = await api.async_get_command(command_id)
+    assert result["state"] == expected
+    assert f"[{current}]" in result["status"]
+    assert len(cloud.sent) == 1
+    assert len(cloud.poll_actions) == 2
+
+
+@pytest.mark.asyncio
+async def test_anz_ac_mismatched_result_does_not_extend_deadline(tmp_path: Path) -> None:
+    clock = _Clock()
+    cloud = _Cloud()
+    cloud.poll_results = [(RemoteCommandResultItem("previous", "0x04", "0"),)]
+    api, _, _ = await _api(tmp_path, cloud, clock, region="aus")
+    accepted = await api.async_set_climate(_VIN, mode="auto")
+    command_id = str(accepted["id"])
+
+    clock.value += timedelta(seconds=85)
+    assert (await api.async_get_command(command_id))["state"] == "in_progress"
+    clock.value += timedelta(seconds=5)
+    assert (await api.async_get_command(command_id))["state"] == "timeout"
+    assert len(cloud.sent) == len(cloud.poll_actions) == 1
 
 
 @pytest.mark.asyncio

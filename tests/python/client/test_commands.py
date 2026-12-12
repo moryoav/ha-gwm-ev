@@ -449,6 +449,14 @@ def test_legacy_climate_modes_are_rejected(legacy_mode: str) -> None:
         )
 
 
+def test_anz_ac_id_rule_is_scoped_to_the_expected_command_family() -> None:
+    stale = RemoteCommandResultItem("previous", "0x05", "0")
+    assert select_remote_command_result((stale,), command_id="current", region=Region.ANZ) is None
+    assert select_remote_command_result(
+        (stale,), command_id="current", region=Region.ANZ, expected_remote_type="0x05",
+    ).state == "completed"
+
+
 def test_result_selection_preserves_russian_and_default_semantics() -> None:
     sequence = _fixture()["sequence_number"]
     stale = RemoteCommandResultItem("stale", "0x04", "0", "Success")

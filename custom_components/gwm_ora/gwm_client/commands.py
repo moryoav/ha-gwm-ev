@@ -337,7 +337,7 @@ def select_remote_command_result(
     region: Region | None,
     expected_remote_type: str = "0x04",
 ) -> RemoteCommandResult | None:
-    """Apply the add-on's proven regional correlation and result semantics."""
+    """Correlate a poll with the requested command using regional result rules."""
 
     if (
         not isinstance(results, tuple)
@@ -357,8 +357,14 @@ def select_remote_command_result(
                 if result.command_id is not None
                 and result.command_id.casefold() == command_id.casefold()
             ),
-            results[0] if results else None,
+            None,
         )
+        if selected is None and results:
+            # An ANZ A/C poll can only fall back to the first item if the
+            # entire reply lacks IDs. A different ID belongs to another command.
+            if region is Region.ANZ and expected_remote_type == "0x04" and any(item.command_id for item in results):
+                return None
+            selected = results[0]
     else:
         exact_sequence = tuple(
             result
