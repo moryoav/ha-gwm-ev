@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlsplit
 
 import pytest
@@ -60,8 +60,20 @@ def _response(data: object = _MISSING, *, code: str = "000000") -> _TransportRes
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("region", list(Region))
-async def test_regional_climate_contracts_are_closed_and_header_exact(region: Region) -> None:
+@pytest.mark.parametrize(
+    ("region", "mode", "switch_order"),
+    [
+        (Region.EU, "auto", "1"),
+        (Region.EU, "off", "2"),
+        (Region.ANZ, "auto", "1"),
+        (Region.ANZ, "off", "2"),
+        (Region.RUSSIA, "auto", "1"),
+        (Region.RUSSIA, "off", "0"),
+    ],
+)
+async def test_regional_climate_contracts_are_closed_and_header_exact(
+    region: Region, mode: Literal["auto", "off"], switch_order: str,
+) -> None:
     fixture = _fixture()
     case = fixture["regions"][region.value]
     sequence = fixture["sequence_number"]
@@ -95,7 +107,7 @@ async def test_regional_climate_contracts_are_closed_and_header_exact(region: Re
         operation_time_minutes=10,
     )
     acceptance = await client.send_climate_command(
-        ClimateCommand(identifier, "auto", 21, 10),
+        ClimateCommand(identifier, mode, 21, 10),
         security_password_hash=fixture["security_password_hash"],
     )
     results = await client.get_remote_command_results(identifier, acceptance.command_id)
@@ -130,7 +142,7 @@ async def test_regional_climate_contracts_are_closed_and_header_exact(region: Re
             "0x04": {
                 "airConditioner": {
                     "operationTime": "10",
-                    "switchOrder": "1",
+                    "switchOrder": switch_order,
                     "temperature": "21",
                 }
             }
