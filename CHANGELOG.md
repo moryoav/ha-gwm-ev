@@ -8,6 +8,12 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ## [Unreleased]
 
+## [0.21.3] - 2026-12-13
+
+### Europe and Australia/New Zealand (ANZ)
+
+- **Fixed** remote A/C stop by sending switch order `2`. Verified on a European GWM ORA 03 and an Australian Haval H6 Ultra PHEV AWD. [#87](https://github.com/moryoav/ha-gwm-ev/issues/87)
+
 ## [0.21.2] - 2026-12-13
 
 ### Australia and New Zealand (ANZ)
