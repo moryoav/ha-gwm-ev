@@ -257,9 +257,7 @@ If a maintainer requests a result check, enable **Settings > Devices & services 
 ANZ command result candidates=1 matching_id=0 missing_id=0 different_id=1
 ```
 
-Each line describes one poll. If any result has a command ID, the integration waits for a matching ID. It continues polling without resending the command or extending the timeout. If every result lacks an ID, it still uses the first result. An empty reply keeps the poll pending.
-
-A matching ID links a result to the request. Check what the vehicle actually did separately. A matching error such as 1014 is still reported as a failure.
+Each line describes one poll. With no candidates, the integration keeps waiting until the timeout. With candidates but no matching ID, it uses the first result. A matching ID links a result to the request but does not confirm what the vehicle did.
 
 Share only the count lines in order, whether this was a start or stop, the displayed error code and the observed outcome. Omit full logs, IDs and vehicle details.
 
