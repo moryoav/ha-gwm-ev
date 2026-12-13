@@ -8,6 +8,8 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ## [Unreleased]
 
+## [0.21.2] - 2026-12-13
+
 ### Australia and New Zealand (ANZ)
 
 - **Added** debug counts showing whether A/C results match the requested command ID, without recording IDs or changing how results are selected ([#87](https://github.com/moryoav/ha-gwm-ev/issues/87)).
