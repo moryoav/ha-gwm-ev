@@ -945,7 +945,8 @@ class GwmClient:
             )
         except (TypeError, ValueError):
             raise GwmConfigurationError(operation=operation) from None
-        switch_order = "0" if command.mode == "off" else "1"
+        stop_switch_order = "2" if self.region in {Region.EU, Region.ANZ} else "0"
+        switch_order = stop_switch_order if command.mode == "off" else "1"
         command_type = 3 if self.region is Region.RUSSIA else 2
         body = self._encode_request_json(
             {
