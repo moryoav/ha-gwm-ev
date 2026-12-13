@@ -249,6 +249,18 @@ Replace the example entity IDs with the IDs from your Home Assistant installatio
 - Clear the browser cache if the integration list is stale.
 - Check the Home Assistant log for dependency installation or import errors.
 
+### Australia and New Zealand A/C result diagnostics
+
+If a maintainer requests a result check, enable **Settings > Devices & services > GWM > Enable debug logging** just before the next A/C operation you would normally perform. Disable debug logging afterwards. Look for lines beginning with `ANZ command result`, for example:
+
+```text
+ANZ command result candidates=1 matching_id=0 missing_id=0 different_id=1
+```
+
+Each line describes one poll. With no candidates, the integration keeps waiting until the timeout. With candidates but no matching ID, it uses the first result. A matching ID links a result to the request but does not confirm what the vehicle did.
+
+Share only the count lines in order, whether this was a start or stop, the displayed error code and the observed outcome. Omit full logs, IDs and vehicle details.
+
 ### Sign-in fails or refresh token errors occur
 
 A likely cause is using the same GWM account for the integration and the app on your phone. **A dedicated integration account is required.** Follow [Prerequisites](#prerequisites) to create the account, share vehicle access, complete the phone setup, and sign out of the app before authenticating in Home Assistant.
