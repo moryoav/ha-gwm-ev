@@ -553,6 +553,21 @@ async def test_owned_factory_uses_isolated_session_defaults() -> None:
 
 
 @pytest.mark.asyncio
+async def test_owned_session_allows_runtime_trace_configs() -> None:
+    session = _FakeSession()
+    session._trace_configs = [object()]
+    transport = AiohttpTransport(
+        cast(aiohttp.ClientSession, session),
+        owns_session=True,
+    )
+    response = await transport.execute(
+        _request(), deadline=_deadline(), connect_timeout=1, read_timeout=1
+    )
+    assert response.status == 200
+    assert len(session.calls) == 1
+
+
+@pytest.mark.asyncio
 async def test_oversized_decimal_content_length_is_protocol_error() -> None:
     response = _FakeResponse(headers={"Content-Length": "9" * 5000})
     transport = AiohttpTransport(cast(aiohttp.ClientSession, _FakeSession(response)))

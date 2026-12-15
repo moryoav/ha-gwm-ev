@@ -284,7 +284,7 @@ class AiohttpTransport:
             raise GwmConfigurationError(operation=operation)
         if getattr(self._session, "_middlewares", None) != ():
             raise GwmConfigurationError(operation=operation)
-        if getattr(self._session, "_trace_configs", None) not in ([], ()):
+        if not self._owns_session and getattr(self._session, "_trace_configs", None) not in ([], ()):
             raise GwmConfigurationError(operation=operation)
         if getattr(self._session, "_request_class", None) is not aiohttp.ClientRequest:
             raise GwmConfigurationError(operation=operation)
