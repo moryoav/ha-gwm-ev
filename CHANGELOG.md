@@ -8,6 +8,10 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ## [Unreleased]
 
+### All regions
+
+- **Fixed** a misleading sign-in message that blamed missing or invalid regional files for other local configuration problems. The message now directs users to the Home Assistant logs.
+
 ## [0.21.3] - 2026-12-13
 
 ### Europe and Australia/New Zealand (ANZ)

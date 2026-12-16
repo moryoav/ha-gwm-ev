@@ -88,7 +88,7 @@
       "russia_session_rejected": "GWM invalidated this Russian session (570062 or 607501). Sign in to the same account in the GWM Android mobile app, complete any pending prompts, then sign out and retry here. Use a separate account for Home Assistant.",
       "rate_limited": "GWM rate-limited the request. Wait before trying again.",
       "service_error": "GWM rejected the request with an unsupported or unexpected response.",
-      "local_configuration_error": "The regional security material is missing or invalid.",
+      "local_configuration_error": "A local configuration problem prevented GWM sign-in. Check the Home Assistant logs for details.",
       "br_material_missing": "The Brazil authentication files bundled with the integration are missing. Reinstall the integration and try again.",
       "br_material_invalid": "The Brazil authentication files bundled with the integration are unreadable or do not match each other. Reinstall the integration.",
       "br_tls_rejected": "The Brazil vehicle gateway rejected the client certificate.",
