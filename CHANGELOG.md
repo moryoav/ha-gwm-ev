@@ -8,6 +8,10 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ## [Unreleased]
 
+### All regions
+
+- **Fixed** sign-in and polling with Sentry by clearing startup tracing hooks from GWM sessions and rejecting any hooks present before sending a request ([#90](https://github.com/moryoav/ha-gwm-ev/pull/90)).
+
 ## [0.21.3] - 2026-12-13
 
 ### Europe and Australia/New Zealand (ANZ)

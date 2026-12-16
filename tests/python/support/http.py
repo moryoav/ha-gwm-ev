@@ -6,8 +6,20 @@ from collections.abc import AsyncIterator, Mapping
 from typing import Any
 
 import aiohttp
+import pytest
 
 from custom_components.gwm_ora.gwm_client._protocol import _Deadline
+
+
+def install_session_creation_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Model a monitor adding a trace when aiohttp constructs a session."""
+    init = aiohttp.ClientSession.__init__
+
+    def init_with_trace(session: aiohttp.ClientSession, *args: Any, **kwargs: Any) -> None:
+        kwargs["trace_configs"] = [*(kwargs.get("trace_configs") or ()), aiohttp.TraceConfig()]
+        init(session, *args, **kwargs)
+
+    monkeypatch.setattr(aiohttp.ClientSession, "__init__", init_with_trace)
 
 
 class _FakeContent:

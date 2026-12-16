@@ -73,6 +73,8 @@ class AiohttpTransport:
             trace_configs=[],
             trust_env=False,
         )
+        # Instrumentation can add traces while constructing the session.
+        session.trace_configs.clear()
         # aiohttp retries an idempotent request once by default. There is no
         # public per-request switch, so this dedicated session must opt out.
         session._retry_connection = False

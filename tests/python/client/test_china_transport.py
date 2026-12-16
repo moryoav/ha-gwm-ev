@@ -18,6 +18,7 @@ from support.http import (
     _deadline,
     _FakeResponse,
     _FakeSession,
+    install_session_creation_trace,
 )
 from yarl import URL
 
@@ -60,10 +61,11 @@ async def test_tls_context_is_loaded_off_the_event_loop(
 ) -> None:
     event_loop_thread = threading.get_ident()
     context_threads: list[int] = []
+    load_context = china_transport_module._create_ssl_context
 
     def create_context() -> ssl.SSLContext:
         context_threads.append(threading.get_ident())
-        return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        return load_context()
 
     monkeypatch.setattr(china_transport_module, "_create_ssl_context", create_context)
     session = _FakeSession()
@@ -1180,7 +1182,8 @@ async def test_invalid_deadline_phase_timeout_and_closed_execution_fail_before_h
 
 
 @pytest.mark.asyncio
-async def test_owned_transport_disables_ambient_state_and_retry() -> None:
+async def test_owned_transport_disables_ambient_state_and_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_session_creation_trace(monkeypatch)
     transport = ChinaAiohttpTransport.create_owned(max_compressed_bytes=32, max_response_bytes=64)
     try:
         session = transport._session
@@ -1189,6 +1192,53 @@ async def test_owned_transport_disables_ambient_state_and_retry() -> None:
         assert isinstance(session.cookie_jar, aiohttp.DummyCookieJar)
         assert session._retry_connection is False
         assert not session.headers
+        assert session.trace_configs == []
     finally:
         await transport.aclose()
     assert transport.closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("session_change", "expected_error"),
+    [("trace", GwmConfigurationError), ("close", GwmClosedError)],
+)
+async def test_owned_session_changes_during_tls_setup_stop_dispatch(
+    monkeypatch: pytest.MonkeyPatch, session_change: str, expected_error: type[Exception]
+) -> None:
+    loop = asyncio.get_running_loop()
+    tls_started = asyncio.Event()
+    resume_tls = threading.Event()
+    load_context = china_transport_module._create_ssl_context
+
+    def create_context() -> ssl.SSLContext:
+        loop.call_soon_threadsafe(tls_started.set)
+        assert resume_tls.wait(timeout=5)
+        return load_context()
+
+    http = _FakeSession()
+    monkeypatch.setattr(china_transport_module, "_create_ssl_context", create_context)
+    monkeypatch.setattr(aiohttp.ClientSession, "request", http.request)
+
+    async with ChinaAiohttpTransport.create_owned() as transport:
+        request = asyncio.create_task(
+            transport.execute(
+                _discovery_request(), deadline=_deadline(), connect_timeout=2, read_timeout=3
+            )
+        )
+        try:
+            await asyncio.wait_for(tls_started.wait(), timeout=5)
+            if session_change == "trace":
+                transport._session.trace_configs.append(aiohttp.TraceConfig())
+            else:
+                await transport.aclose()
+            resume_tls.set()
+            with pytest.raises(expected_error):
+                await asyncio.wait_for(request, timeout=5)
+        finally:
+            resume_tls.set()
+            if not request.done():
+                request.cancel()
+                await asyncio.gather(request, return_exceptions=True)
+
+    assert http.calls == []

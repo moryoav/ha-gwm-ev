@@ -456,6 +456,8 @@ class ChinaAiohttpTransport:
             trace_configs=[],
             trust_env=False,
         )
+        # Instrumentation can add traces while constructing the session.
+        session.trace_configs.clear()
         session._retry_connection = False
         return cls(
             session,
@@ -509,9 +511,11 @@ class ChinaAiohttpTransport:
             raise GwmConfigurationError(operation=operation)
         if self._closed or self._closing or self._session.closed:
             raise GwmClosedError(operation=operation)
-        self._validate_session_policy(operation=operation)
         ssl_context = await self._async_ssl_context(operation=operation)
+        if self._closed or self._closing or self._session.closed:
+            raise GwmClosedError(operation=operation)
         _validate_tls_context(ssl_context)
+        self._validate_session_policy(operation=operation)
 
         loop = asyncio.get_running_loop()
         remaining = deadline.remaining(loop.time())
