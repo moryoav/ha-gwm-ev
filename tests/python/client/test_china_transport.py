@@ -18,6 +18,7 @@ from support.http import (
     _deadline,
     _FakeResponse,
     _FakeSession,
+    install_session_creation_trace,
 )
 from yarl import URL
 
@@ -1180,7 +1181,8 @@ async def test_invalid_deadline_phase_timeout_and_closed_execution_fail_before_h
 
 
 @pytest.mark.asyncio
-async def test_owned_transport_disables_ambient_state_and_retry() -> None:
+async def test_owned_transport_disables_ambient_state_and_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_session_creation_trace(monkeypatch)
     transport = ChinaAiohttpTransport.create_owned(max_compressed_bytes=32, max_response_bytes=64)
     try:
         session = transport._session
@@ -1189,6 +1191,21 @@ async def test_owned_transport_disables_ambient_state_and_retry() -> None:
         assert isinstance(session.cookie_jar, aiohttp.DummyCookieJar)
         assert session._retry_connection is False
         assert not session.headers
+        assert session.trace_configs == []
     finally:
         await transport.aclose()
     assert transport.closed
+
+
+@pytest.mark.asyncio
+async def test_owned_session_rejects_trace_added_after_creation(monkeypatch: pytest.MonkeyPatch) -> None:
+    http = _FakeSession()
+    monkeypatch.setattr(aiohttp.ClientSession, "request", http.request)
+
+    async with ChinaAiohttpTransport.create_owned() as transport:
+        transport._session.trace_configs.append(aiohttp.TraceConfig())
+        with pytest.raises(GwmConfigurationError):
+            await transport.execute(
+                _discovery_request(), deadline=_deadline(), connect_timeout=2, read_timeout=3
+            )
+    assert http.calls == []

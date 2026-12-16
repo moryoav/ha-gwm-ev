@@ -9,6 +9,7 @@ from typing import Any, cast
 
 import aiohttp
 import pytest
+from support.http import install_session_creation_trace
 from yarl import URL
 
 from custom_components.gwm_ora.gwm_client._protocol import _Deadline, _TransportRequest
@@ -535,7 +536,8 @@ async def test_factory_prevalidates_limits_subclasses_and_ownership() -> None:
 
 
 @pytest.mark.asyncio
-async def test_owned_factory_uses_isolated_session_defaults() -> None:
+async def test_owned_factory_uses_isolated_session_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    install_session_creation_trace(monkeypatch)
     transport = AiohttpTransport.create_owned(max_response_bytes=32)
     try:
         session = transport._session
@@ -545,7 +547,7 @@ async def test_owned_factory_uses_isolated_session_defaults() -> None:
         assert not session.headers
         assert session._retry_connection is False
         assert session._middlewares == ()
-        assert session._trace_configs == []
+        assert session.trace_configs == []
     finally:
         await transport.aclose()
     assert transport.closed
@@ -553,18 +555,17 @@ async def test_owned_factory_uses_isolated_session_defaults() -> None:
 
 
 @pytest.mark.asyncio
-async def test_owned_session_allows_runtime_trace_configs() -> None:
-    session = _FakeSession()
-    session._trace_configs = [object()]
-    transport = AiohttpTransport(
-        cast(aiohttp.ClientSession, session),
-        owns_session=True,
-    )
-    response = await transport.execute(
-        _request(), deadline=_deadline(), connect_timeout=1, read_timeout=1
-    )
-    assert response.status == 200
-    assert len(session.calls) == 1
+async def test_owned_session_rejects_trace_added_after_creation(monkeypatch: pytest.MonkeyPatch) -> None:
+    http = _FakeSession()
+    monkeypatch.setattr(aiohttp.ClientSession, "request", http.request)
+
+    async with AiohttpTransport.create_owned() as transport:
+        transport._session.trace_configs.append(aiohttp.TraceConfig())
+        with pytest.raises(GwmConfigurationError):
+            await transport.execute(
+                _request(), deadline=_deadline(), connect_timeout=1, read_timeout=1
+            )
+    assert http.calls == []
 
 
 @pytest.mark.asyncio
