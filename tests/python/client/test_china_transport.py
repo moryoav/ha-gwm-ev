@@ -61,10 +61,11 @@ async def test_tls_context_is_loaded_off_the_event_loop(
 ) -> None:
     event_loop_thread = threading.get_ident()
     context_threads: list[int] = []
+    load_context = china_transport_module._create_ssl_context
 
     def create_context() -> ssl.SSLContext:
         context_threads.append(threading.get_ident())
-        return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        return load_context()
 
     monkeypatch.setattr(china_transport_module, "_create_ssl_context", create_context)
     session = _FakeSession()
@@ -1208,11 +1209,12 @@ async def test_owned_session_changes_during_tls_setup_stop_dispatch(
     loop = asyncio.get_running_loop()
     tls_started = asyncio.Event()
     resume_tls = threading.Event()
+    load_context = china_transport_module._create_ssl_context
 
     def create_context() -> ssl.SSLContext:
         loop.call_soon_threadsafe(tls_started.set)
         assert resume_tls.wait(timeout=5)
-        return ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        return load_context()
 
     http = _FakeSession()
     monkeypatch.setattr(china_transport_module, "_create_ssl_context", create_context)
