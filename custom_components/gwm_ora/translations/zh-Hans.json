@@ -88,7 +88,7 @@
       "russia_session_rejected": "GWM 已使此俄罗斯会话失效（570062 或 607501）。请在 GWM Android 手机应用中登录同一账号，完成所有待处理的提示，然后退出登录并在此重试。请为 Home Assistant 使用单独的账号。",
       "rate_limited": "GWM 限制了请求频率，请稍后重试。",
       "service_error": "GWM 返回了不支持或意外的响应。",
-      "local_configuration_error": "区域安全材料缺失或无效。",
+      "local_configuration_error": "本地配置问题导致无法登录 GWM。请查看 Home Assistant 日志了解详情。",
       "br_material_missing": "集成自带的巴西认证文件缺失。请重新安装该集成后重试。",
       "br_material_invalid": "集成自带的巴西认证文件无法读取或彼此不匹配。请重新安装该集成。",
       "br_tls_rejected": "巴西车辆网关拒绝了客户端证书。",
