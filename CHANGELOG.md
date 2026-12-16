@@ -10,6 +10,7 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ### All regions
 
+- **Fixed** sign-in and polling with Sentry by clearing startup tracing hooks from GWM sessions and rejecting any hooks present before sending a request ([#90](https://github.com/moryoav/ha-gwm-ev/pull/90)).
 - **Fixed** a misleading sign-in message that blamed missing or invalid regional files for other local configuration problems. The message now directs users to the Home Assistant logs.
 
 ## [0.21.3] - 2026-12-13
