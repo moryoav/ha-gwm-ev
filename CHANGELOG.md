@@ -10,7 +10,9 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ### Mainland China
 
-- **Fixed** `-101` status responses being treated as generic API failures instead of expired sessions, allowing the integration to renew once and retry the status request instead of leaving entities unavailable.
+- **Fixed** `-101` status responses being treated as generic API failures instead of expired sessions, allowing the integration to renew once and retry the status request instead of leaving entities unavailable. Thanks to @athlon18 for contributing this fix in [PR #93](https://github.com/moryoav/ha-gwm-ev/pull/93).
+
+If you find this integration useful, please help other users find it by [starring the project on GitHub](https://github.com/moryoav/ha-gwm-ev).
 
 ## [0.21.4] - 2026-12-16
 
