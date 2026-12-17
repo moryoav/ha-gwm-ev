@@ -1625,7 +1625,7 @@ class GwmCloudClient:
     def _is_session_expired(self, error: GwmAuthenticationError | GwmApiError) -> bool:
         if self.region == REGION_CHINA:
             return type(error) is GwmAuthenticationError or (
-                type(error) is GwmApiError and error.api_code == "550004"
+                type(error) is GwmApiError and error.api_code in {"-101", "550004"}
             )
         return is_overseas_session_expired(error)
 
