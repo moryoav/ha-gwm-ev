@@ -8,6 +8,10 @@ This project follows semantic versioning. The Marketplace installs GWM from publ
 
 ## [Unreleased]
 
+### Mainland China
+
+- **Fixed** `-101` status responses being treated as generic API failures instead of expired sessions, allowing the integration to renew once and retry the status request instead of leaving entities unavailable.
+
 ## [0.21.4] - 2026-12-16
 
 ### All regions

@@ -823,6 +823,44 @@ async def test_china_status_expiry_renews_once_saves_and_retries_concurrent_read
 
 
 @pytest.mark.asyncio
+async def test_china_session_expired_api_code_minus_101_renews_once_and_retries() -> None:
+    credentials, bootstrap = _china_bootstrap()
+    rotated = replace(bootstrap.state, g_token="rotated-g-token", bean_tech_access_token="rotated-bean-token")
+    client = _ReadClient()
+    expired = True
+
+    async def status(identifier: VehicleIdentifier) -> CloudVehicleStatus:
+        nonlocal expired
+        if expired:
+            raise GwmApiError(operation="get_last_status", api_code="-101")
+        return client.statuses[identifier.value]
+
+    async def refresh(
+        regional: object, state: ChinaAuthState, *, on_state: Callable[[ChinaAuthState], Awaitable[None]],
+    ) -> ChinaAuthenticated:
+        nonlocal expired
+        assert regional == credentials.client_credentials()
+        assert state is bootstrap.state
+        expired = False
+        return ChinaAuthenticated(rotated)
+
+    client.get_last_status = status
+    client.refresh_session = AsyncMock(side_effect=refresh)
+    store = AsyncMock()
+    runtime = GwmCloudClient(
+        "cn", client, bootstrap=bootstrap, credentials=credentials,
+        state_store=store, entry_data=cloud_entry_data(credentials),
+    )
+
+    result = await runtime.async_get_vehicle_data()
+
+    assert result["vehicles"][0]["values"]["soc"] == 80
+    client.refresh_session.assert_awaited_once()
+    store.async_clear_auth_state.assert_not_called()
+    assert runtime.reusable_bootstrap.state is rotated
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("region,kind", [
     ("cn", "climate"), ("aus", "climate"),
     ("cn", "lock"), ("aus", "lock"),
