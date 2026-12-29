@@ -72,6 +72,7 @@ from custom_components.gwm_ora.gwm_client import (
     RussiaAuthState,
     RussiaCredentials,
 )
+from custom_components.gwm_ora.gwm_client.br_request import GwmBrGatewayCompatibilityError
 
 _DEVICE_ID = "0123456789abcdef0123456789abcdef"
 
@@ -707,6 +708,43 @@ async def test_cloud_error_taxonomy(
     ):
         if secret:
             assert secret not in message
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("operation", "api_code", "expected"),
+    [
+        ("login", "607099", "br_login_gateway_rejected"),
+        ("login", "607007", "br_gateway_compatibility"),
+        ("login", "607012", "br_gateway_compatibility"),
+        ("acquire_vehicles", "607099", "br_gateway_compatibility"),
+    ],
+)
+async def test_brazil_setup_gateway_error(
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+    api_code: str,
+    expected: str,
+) -> None:
+    authenticator = Mock(
+        async_authenticate=AsyncMock(
+            side_effect=GwmBrGatewayCompatibilityError(operation=operation, api_code=api_code)
+        )
+    )
+    flow = _prepare_user_flow(monkeypatch, authenticator)
+    await flow.async_step_user({CONF_REGION: "br"})
+
+    result = await flow.async_step_account(
+        {
+            CONF_COUNTRY: "BR",
+            CONF_ACCOUNT: "account@example.invalid",
+            CONF_PASSWORD: "SyntheticPassword!",
+        }
+    )
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["step_id"] == "account"
+    assert result["errors"] == {"base": expected}
 
 
 def test_cloud_error_log_identifies_safe_anz_authentication_route(
