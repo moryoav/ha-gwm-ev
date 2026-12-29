@@ -745,9 +745,14 @@ class GwmConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return None, "local_configuration_error"
         except (EuIdentityError, RussiaIdentityError):
             return None, "local_configuration_error"
+        except GwmBrGatewayCompatibilityError as error:
+            _log_cloud_auth_failure(error, credentials)
+            if error.operation == "login" and error.api_code == "607099":
+                return None, "br_login_gateway_rejected"
+            return None, "br_gateway_compatibility"
         except GwmApiError as error:
             _log_cloud_auth_failure(error, credentials)
-            return None, "br_gateway_compatibility" if isinstance(error, GwmBrGatewayCompatibilityError) else "service_error"
+            return None, "service_error"
         except GwmClientError as error:
             _log_cloud_auth_failure(error, credentials)
             return None, "service_error"

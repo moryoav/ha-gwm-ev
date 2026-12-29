@@ -261,15 +261,27 @@ async def test_br_rejected_credentials_show_invalid_auth_and_store_nothing(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("code", ["607007", "607012", "607099"])
-async def test_br_login_signing_failure_does_not_report_invalid_credentials(monkeypatch, tmp_path, store, code) -> None:
-    """Keep app compatibility failures separate from incorrect passwords in the setup flow."""
-    authenticator, transport = _authenticator(monkeypatch, tmp_path, envelope(None, code=code, status=403))
+@pytest.mark.parametrize(
+    ("responses", "operations", "expected"),
+    [
+        ([envelope(None, code="607007", status=403)], ["login"], "br_gateway_compatibility"),
+        ([envelope(None, code="607012", status=403)], ["login"], "br_gateway_compatibility"),
+        ([envelope(None, code="607099", status=403)], ["login"], "br_login_gateway_rejected"),
+        (
+            [_login(), envelope(None, code="607099", status=403)],
+            ["login", "acquire_vehicles"],
+            "br_gateway_compatibility",
+        ),
+    ],
+)
+async def test_br_setup_gateway_failure(monkeypatch, tmp_path, store, responses, operations, expected) -> None:
+    """Suggest checking password characters only when login itself returns 607099."""
+    authenticator, transport = _authenticator(monkeypatch, tmp_path, *responses)
     flow = _flow(monkeypatch, authenticator)
     await flow.async_step_user({CONF_REGION: "br"})
     result = await flow.async_step_account({CONF_COUNTRY: "BR", CONF_ACCOUNT: ACCOUNT, CONF_PASSWORD: PASSWORD})
-    assert result["errors"] == {"base": "br_gateway_compatibility"}
-    assert [r.operation for r in transport.requests] == ["login"]
+    assert result["errors"] == {"base": expected}
+    assert [r.operation for r in transport.requests] == operations
     assert store.saved == [] and store.cleared == 0
 
 
